@@ -2448,13 +2448,40 @@
 
   <!-- MODAL: 1-CLICK TOPIX WHOLESALE IMPORT -->
   <div class="admin-modal-overlay" id="topixImportModal">
-    <div class="admin-modal-box" style="max-width:750px; max-height:85vh; display:flex; flex-direction:column;">
-      <button class="modal-close-btn" onclick="closeModal('topixImportModal')">&times;</button>
-      <div style="margin-bottom:1rem;">
-        <h3 style="color:var(--forest-green); font-size:1.25rem; font-weight:700;">⚡ 1-Click Import from Topix Wholesale</h3>
-        <p style="color:var(--text-muted); font-size:0.8rem;">Browse live games enabled on your Topix Reseller account and instantly import them into 1Topupzone</p>
-        <div style="margin-top:0.75rem;">
-          <input type="text" id="topixCatalogSearch" class="search-box-admin" style="width:100%;" placeholder="🔍 Filter Topix wholesale games (e.g. Roblox, Call of Duty, Ragnarok, Steam)...">
+    <div class="admin-modal-box" style="max-width:780px; max-height:86vh; display:flex; flex-direction:column;">
+      <button class="modal-close-btn" id="closeTopixImportModalBtn">&times;</button>
+      <div style="margin-bottom:0.75rem; padding-right:1.75rem;">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.5rem;">
+          <div>
+            <h3 style="color:var(--forest-green); font-size:1.15rem; font-weight:700;">⚡ 1-Click Import from Topix Wholesale</h3>
+            <p id="topixImportCountText" style="color:var(--text-muted); font-size:0.78rem;">Browse all live games enabled on your Topix Reseller account (A–Z)</p>
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+            <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.74rem; color:var(--text-muted); cursor:pointer; user-select:none;" title="Skip games that already have full packages, while still repairing missing or 1-pack fallback games">
+              <input type="checkbox" id="importSkipExistingCheckbox" checked>
+              <span>Skip complete (fix 1-pack)</span>
+            </label>
+            <button type="button" class="admin-primary-btn" id="importAllTopixBtn" style="width:auto; padding:6px 12px; font-size:0.78rem; background:linear-gradient(135deg, #059669, #047857); white-space:nowrap;" disabled>
+              ⚡ Import All One-by-One
+            </button>
+            <button type="button" class="action-btn-sm" id="stopImportAllBtn" style="display:none; padding:6px 11px; font-size:0.76rem; color:#DC2626; border-color:rgba(220,38,38,0.35); font-weight:700;">
+              ⏹ Stop
+            </button>
+          </div>
+        </div>
+
+        <div id="topixBulkProgressBox" style="display:none; margin-top:0.65rem; background:rgba(20,66,52,0.04); border:1px solid rgba(20,66,52,0.14); border-radius:var(--radius-sm); padding:8px 10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; font-size:0.75rem; margin-bottom:5px;">
+            <strong id="topixBulkStatusLabel" style="color:var(--forest-green);">Preparing sequential import...</strong>
+            <span id="topixBulkStatsLabel" style="color:var(--text-muted); font-family:monospace;">0 / 0</span>
+          </div>
+          <div style="width:100%; height:7px; background:rgba(20,66,52,0.1); border-radius:999px; overflow:hidden;">
+            <div id="topixBulkProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg, #059669, #10B981); transition:width 0.25s ease;"></div>
+          </div>
+        </div>
+
+        <div style="margin-top:0.6rem;">
+          <input type="text" id="topixCatalogSearch" class="search-box-admin" style="width:100%; padding:6px 12px; font-size:0.82rem;" placeholder="🔍 Filter all Topix wholesale games (A–Z, e.g. Roblox, Steam, Valorant, ZZZ)...">
         </div>
       </div>
 
@@ -4108,22 +4135,106 @@
 
     // ==================== 1-CLICK TOPIX WHOLESALE IMPORT ====================
     let availableTopixGames = [];
+    let topixBulkImportRunning = false;
+    let topixBulkCancelRequested = false;
+
+    async function adminFetchSlow(url, options = {}, timeoutMs = 60000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await adminFetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function isIncompleteDummyProduct(g) {
+      if (!g) return false;
+      const pkgs = Array.isArray(g.packages) ? g.packages : [];
+      if (pkgs.length === 0) return true;
+      if (pkgs.length === 1) {
+        const p = pkgs[0];
+        return String(p.denom || '') === '100' && Number(p.price) === 1.25 && Number(p.rawPrice) === 1;
+      }
+      return false;
+    }
+
+    function getImportedTopixStatusMap() {
+      const map = new Map();
+      (currentAdminProducts || []).forEach(g => {
+        const status = { incomplete: isIncompleteDummyProduct(g), count: (g.packages || []).length };
+        if (g.topixGameCode) map.set(String(g.topixGameCode).trim().toLowerCase(), status);
+        if (g.id) map.set(String(g.id).trim().toLowerCase(), status);
+      });
+      return map;
+    }
+
+    function updateTopixImportSummary(visibleCount) {
+      const countEl = document.getElementById('topixImportCountText');
+      const importAllBtn = document.getElementById('importAllTopixBtn');
+      const total = availableTopixGames.length;
+      const statusMap = getImportedTopixStatusMap();
+      let completeCount = 0;
+      let incompleteCount = 0;
+      let unaddedCount = 0;
+      availableTopixGames.forEach(g => {
+        const st = statusMap.get(String(g.code).trim().toLowerCase());
+        if (!st) unaddedCount++;
+        else if (st.incomplete) incompleteCount++;
+        else completeCount++;
+      });
+      const neededCount = unaddedCount + incompleteCount;
+      if (countEl) {
+        countEl.textContent = total > 0
+          ? `Showing ${visibleCount} of ${total} games (A–Z) • ${completeCount} complete, ${incompleteCount} 1-pack fallback, ${unaddedCount} not added`
+          : 'Browse all live games enabled on your Topix Reseller account (A–Z)';
+      }
+      if (importAllBtn && !topixBulkImportRunning) {
+        const skipComplete = document.getElementById('importSkipExistingCheckbox')?.checked !== false;
+        const targetCount = skipComplete ? neededCount : total;
+        importAllBtn.disabled = total === 0 || targetCount === 0;
+        importAllBtn.textContent = skipComplete
+          ? (neededCount > 0 ? `⚡ Import Missing / Fix 1-Pack (${neededCount})` : '✓ All Products Complete')
+          : `⚡ Re-Import All (${total})`;
+      }
+    }
+
+    document.getElementById('closeTopixImportModalBtn').addEventListener('click', () => {
+      if (topixBulkImportRunning) {
+        if (!confirm('Sequential product import is running. Stop importing and close?')) return;
+        topixBulkCancelRequested = true;
+      }
+      closeModal('topixImportModal');
+    });
 
     document.getElementById('openImportTopixBtn').addEventListener('click', async () => {
       document.getElementById('topixImportModal').classList.add('open');
       const list = document.getElementById('topixImportList');
-      list.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2rem; color:var(--text-muted);">Fetching 100+ games from live Topix API...</div>';
+      const searchEl = document.getElementById('topixCatalogSearch');
+      if (searchEl) searchEl.value = '';
+      list.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2rem; color:var(--text-muted);">Fetching all live games from Topix API (no limit, please wait)...</div>';
 
       try {
-        const res = await adminFetch('/api/admin/topix/available-games');
+        if (!currentAdminProducts || currentAdminProducts.length === 0) {
+          const curRes = await adminFetch('/api/admin/games').catch(() => null);
+          if (curRes && curRes.success && Array.isArray(curRes.games)) {
+            currentAdminProducts = sortProductsAlpha(curRes.games);
+          }
+        }
+        const res = await adminFetchSlow('/api/admin/topix/available-games', {}, 45000);
         if (res.success && Array.isArray(res.games)) {
-          availableTopixGames = res.games;
-          renderTopixImportList(res.games);
+          availableTopixGames = sortProductsAlpha(res.games);
+          renderTopixImportList(availableTopixGames);
         } else {
-          list.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2rem; color:#DC2626;">Failed to query Topix catalog</div>';
+          list.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:2rem; color:#DC2626;">${escHtml(res.error || 'Failed to query Topix catalog')}</div>`;
+          updateTopixImportSummary(0);
         }
       } catch (err) {
-        list.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2rem; color:#DC2626;">Network error connecting to Topix</div>';
+        const msg = (err && err.name === 'AbortError')
+          ? 'Timed out while loading full Topix games list — please try again.'
+          : 'Network error connecting to Topix';
+        list.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:2rem; color:#DC2626;">${msg}</div>`;
+        updateTopixImportSummary(0);
       }
     });
 
@@ -4184,31 +4295,81 @@
     function renderTopixImportList(games) {
       const list = document.getElementById('topixImportList');
       const sorted = sortProductsAlpha(games);
+      updateTopixImportSummary(sorted ? sorted.length : 0);
+
       if (!sorted || sorted.length === 0) {
         list.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2rem; color:var(--text-muted);">No matching games found</div>';
         return;
       }
 
-      list.innerHTML = sorted.slice(0, 80).map(g => `
-        <div style="background:var(--butter-cream-surface); border:1px solid rgba(20,66,52,0.1); border-radius:var(--radius-md); padding:10px; display:flex; flex-direction:column; gap:6px;">
+      const statusMap = getImportedTopixStatusMap();
+      list.innerHTML = sorted.map(g => {
+        const codeEsc = escHtml(g.code);
+        const nameEsc = escHtml(g.name);
+        const imgEsc = escHtml(g.image || '');
+        const thumbSrc = imgEsc || 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=100';
+        const st = statusMap.get(String(g.code).trim().toLowerCase());
+        const isAdded = Boolean(st);
+        const isIncomplete = Boolean(st && st.incomplete);
+        const badgeStyle = isIncomplete
+          ? 'color:#D97706;'
+          : (isAdded ? 'color:#059669;' : 'display:none;');
+        const badgeText = isIncomplete
+          ? '⚠️ 1-pack fallback'
+          : (isAdded ? `✓ Added (${st.count} packs)` : '');
+        const btnLabel = isIncomplete
+          ? '🔧 Fix Missing Packs'
+          : (isAdded ? '🔄 Re-Import Packs' : '⚡ Auto-Import Packs');
+        return `
+        <div class="topix-import-card" data-code="${codeEsc}" style="background:var(--butter-cream-surface); border:1px solid rgba(20,66,52,0.1); border-radius:var(--radius-md); padding:10px; display:flex; flex-direction:column; gap:6px;">
           <div style="display:flex; gap:8px; align-items:center;">
-            <img src="${g.image || 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=100'}" style="width:38px; height:38px; border-radius:6px; object-fit:cover;" onerror="this.src='https://images.unsplash.com/photo-1542751371-adc38448a05e?w=100'">
+            <img src="${thumbSrc}" loading="lazy" style="width:38px; height:38px; border-radius:6px; object-fit:cover;" onerror="this.src='https://images.unsplash.com/photo-1542751371-adc38448a05e?w=100'">
             <div style="flex:1; min-width:0;">
-              <strong style="font-size:0.82rem; color:var(--forest-green); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${g.name}</strong>
-              <code style="font-size:0.68rem; color:var(--hot-pink);">${g.code}</code>
+              <strong style="font-size:0.82rem; color:var(--forest-green); display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${nameEsc}">${nameEsc}</strong>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <code style="font-size:0.68rem; color:var(--hot-pink);">${codeEsc}</code>
+                <span class="topix-card-status" style="font-size:0.64rem; font-weight:700; ${badgeStyle}">${badgeText}</span>
+              </div>
             </div>
           </div>
           <div style="display:flex; gap:6px; margin-top:4px;">
-            <button class="admin-primary-btn" style="flex:1; font-size:0.75rem; padding:6px 8px; background:linear-gradient(135deg, #059669, #047857);" onclick="autoImportTopixGame('${g.code}', '${g.name.replace(/'/g, "\\'")}', '${g.image || ''}')" title="Instantly import this game and all packs to storefront">
-              ⚡ Auto-Import All Packs
+            <button type="button" class="admin-primary-btn topix-single-auto-btn" data-code="${codeEsc}" data-name="${nameEsc}" data-image="${imgEsc}" style="flex:1; font-size:0.75rem; padding:6px 8px; background:linear-gradient(135deg, #059669, #047857);" title="Instantly import this game and all packs to storefront">
+              ${btnLabel}
             </button>
-            <button class="action-btn-sm" style="font-size:0.75rem; padding:6px 8px;" onclick="importTopixGame('${g.code}', '${g.name.replace(/'/g, "\\'")}', '${g.image || ''}')" title="Review details and all packs before saving">
+            <button type="button" class="action-btn-sm topix-review-btn" data-code="${codeEsc}" data-name="${nameEsc}" data-image="${imgEsc}" style="font-size:0.75rem; padding:6px 8px;" title="Review details and all packs before saving">
               ✏️ Review
             </button>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
+
+    document.getElementById('topixImportList').addEventListener('click', (e) => {
+      const autoBtn = e.target.closest('.topix-single-auto-btn');
+      if (autoBtn) {
+        if (topixBulkImportRunning) {
+          window.showToast('Wait for or stop the sequential import first', 'error');
+          return;
+        }
+        autoImportTopixGame(autoBtn.dataset.code, autoBtn.dataset.name, autoBtn.dataset.image, autoBtn);
+        return;
+      }
+      const revBtn = e.target.closest('.topix-review-btn');
+      if (revBtn) {
+        if (topixBulkImportRunning) {
+          window.showToast('Stop the sequential import before reviewing manually', 'error');
+          return;
+        }
+        importTopixGame(revBtn.dataset.code, revBtn.dataset.name, revBtn.dataset.image);
+      }
+    });
+
+    document.getElementById('importSkipExistingCheckbox').addEventListener('change', () => {
+      const q = (document.getElementById('topixCatalogSearch').value || '').toLowerCase().trim();
+      const visible = q ? availableTopixGames.filter(g => g.name.toLowerCase().includes(q) || g.code.toLowerCase().includes(q)) : availableTopixGames;
+      updateTopixImportSummary(visible.length);
+    });
 
     document.getElementById('topixCatalogSearch').addEventListener('input', (e) => {
       const q = e.target.value.toLowerCase().trim();
@@ -4216,26 +4377,221 @@
       renderTopixImportList(filtered);
     });
 
+    async function importOneTopixGameWithRetry(gameObj, { maxRetries = 4, onRetryWait = null } = {}) {
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        let retryWaitSec = 6 * (attempt + 1);
+        try {
+          const res = await adminFetchSlow('/api/admin/topix/auto-import', {
+            method: 'POST',
+            body: JSON.stringify({
+              gameCode: gameObj.code,
+              name: gameObj.name,
+              image: gameObj.image
+            })
+          }, 75000);
+          if (res && res.success) return res;
+          const errMsg = String(res?.error || '');
+          const retryable = Boolean(res && (res.rateLimited || res.retryable)) || /rate\s*limit|too\s*many|timed out|cooldown/i.test(errMsg);
+          if (!retryable || attempt === maxRetries) {
+            return res || { success: false, error: 'Unknown import error' };
+          }
+          if (res && Number.isFinite(Number(res.retryAfterSeconds)) && Number(res.retryAfterSeconds) > 0) {
+            retryWaitSec = Math.min(65, Math.max(3, Number(res.retryAfterSeconds) + 1));
+          } else {
+            const m = errMsg.match(/(\d+)\s*s/i);
+            if (m) retryWaitSec = Math.min(65, Math.max(3, parseInt(m[1], 10) + 1));
+          }
+        } catch (err) {
+          if (err && err.message === 'Unauthorized') throw err;
+          if (attempt === maxRetries) {
+            return { success: false, error: (err && err.name === 'AbortError') ? 'Request timed out' : (err?.message || 'Network error') };
+          }
+        }
+        if (typeof onRetryWait === 'function') onRetryWait(retryWaitSec, attempt + 1);
+        await new Promise(r => setTimeout(r, retryWaitSec * 1000));
+        if (topixBulkCancelRequested) return { success: false, cancelled: true, error: 'Stopped by user' };
+      }
+      return { success: false, error: 'Failed after retries' };
+    }
+
     // 1-Click Auto Import (Adds all packs with exact names immediately)
-    window.autoImportTopixGame = async (code, name, image) => {
+    window.autoImportTopixGame = async (code, name, image, btnEl = null) => {
+      const origText = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '⏳ Adding...';
+      }
       window.showToast(`Auto-importing all packs for ${name}...`, 'pink');
       try {
-        const res = await adminFetch('/api/admin/topix/auto-import', {
-          method: 'POST',
-          body: JSON.stringify({ gameCode: code, name, image })
+        const res = await importOneTopixGameWithRetry({ code, name, image }, {
+          maxRetries: 2,
+          onRetryWait: (waitSec) => {
+            if (btnEl) btnEl.textContent = `⏳ Wait ${waitSec}s...`;
+            window.showToast(`Topix rate limit — retrying ${name} in ${waitSec}s...`, 'pink');
+          }
         });
         if (res.success) {
           window.showToast(`✓ ${res.message}`, 'pink');
           closeModal('topixImportModal');
-          loadProducts();
+          await loadProducts();
           populatePriceSyncScopes();
         } else {
           window.showToast(res.error || 'Auto-import failed', 'error');
         }
       } catch (e) {
-        window.showToast('Network error auto-importing game', 'error');
+        if (e.message !== 'Unauthorized') window.showToast('Network error auto-importing game', 'error');
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
       }
     };
+
+    // Import ALL Topix products sequentially one by one (slow pacing, retry on rate limit, zero timeout)
+    document.getElementById('stopImportAllBtn').addEventListener('click', () => {
+      topixBulkCancelRequested = true;
+      const lbl = document.getElementById('topixBulkStatusLabel');
+      if (lbl) lbl.textContent = 'Stopping after current product finishes...';
+    });
+
+    document.getElementById('importAllTopixBtn').addEventListener('click', async () => {
+      if (topixBulkImportRunning || !availableTopixGames.length) return;
+      const skipComplete = document.getElementById('importSkipExistingCheckbox').checked;
+      const statusMap = getImportedTopixStatusMap();
+      const sortedAll = sortProductsAlpha(availableTopixGames);
+      const queue = skipComplete
+        ? sortedAll.filter(g => {
+            const st = statusMap.get(String(g.code).trim().toLowerCase());
+            return !st || st.incomplete;
+          })
+        : sortedAll;
+
+      if (queue.length === 0) {
+        window.showToast('All Topix products already have full packs!', 'pink');
+        return;
+      }
+
+      if (!confirm(`Import / fix ${queue.length} Topix products one by one (A–Z)?\n\nPauses ~2.2s between products and automatically waits out Topix rate-limit cooldowns so all real packs import cleanly.`)) {
+        return;
+      }
+
+      topixBulkImportRunning = true;
+      topixBulkCancelRequested = false;
+
+      const startBtn = document.getElementById('importAllTopixBtn');
+      const stopBtn = document.getElementById('stopImportAllBtn');
+      const skipChk = document.getElementById('importSkipExistingCheckbox');
+      const box = document.getElementById('topixBulkProgressBox');
+      const statusLbl = document.getElementById('topixBulkStatusLabel');
+      const statsLbl = document.getElementById('topixBulkStatsLabel');
+      const bar = document.getElementById('topixBulkProgressBar');
+
+      startBtn.disabled = true;
+      startBtn.textContent = '⏳ Importing One-by-One...';
+      if (stopBtn) stopBtn.style.display = 'inline-flex';
+      if (skipChk) skipChk.disabled = true;
+      if (box) box.style.display = 'block';
+      if (bar) bar.style.width = '0%';
+
+      let added = 0;
+      let failed = 0;
+      const failedNames = [];
+
+      const findCardByCode = (c) => {
+        const cards = document.querySelectorAll('#topixImportList .topix-import-card');
+        for (const el of cards) {
+          if (el.dataset.code === c) return el;
+        }
+        return null;
+      };
+
+      try {
+        for (let i = 0; i < queue.length; i++) {
+          if (topixBulkCancelRequested) break;
+          const item = queue[i];
+          const card = findCardByCode(item.code);
+          const badge = card ? card.querySelector('.topix-card-status') : null;
+          if (badge) {
+            badge.style.display = 'inline';
+            badge.style.color = '#D97706';
+            badge.textContent = '⏳ Importing...';
+          }
+          if (statusLbl) statusLbl.textContent = `(${i + 1}/${queue.length}) Adding ${item.name} (${item.code})...`;
+          if (statsLbl) statsLbl.textContent = `Added: ${added} • Failed: ${failed}`;
+
+          const res = await importOneTopixGameWithRetry(item, {
+            maxRetries: 4,
+            onRetryWait: (waitSec, attemptNo) => {
+              if (statusLbl) statusLbl.textContent = `(${i + 1}/${queue.length}) Rate-limited on ${item.name} — cooling down ${waitSec}s (retry ${attemptNo}/4)...`;
+              if (badge) {
+                badge.style.display = 'inline';
+                badge.style.color = '#D97706';
+                badge.textContent = `⏳ Cooldown ${waitSec}s`;
+              }
+            }
+          });
+          if (res && res.success) {
+            added++;
+            if (res.game) {
+              const idx = currentAdminProducts.findIndex(p => String(p.id).toLowerCase() === String(res.game.id).toLowerCase());
+              if (idx > -1) currentAdminProducts[idx] = res.game;
+              else currentAdminProducts.push(res.game);
+            }
+            if (badge) {
+              badge.style.display = 'inline';
+              badge.style.color = '#059669';
+              badge.textContent = `✓ Added (${res.packagesCount || 0} packs)`;
+            }
+            const singleBtn = card ? card.querySelector('.topix-single-auto-btn') : null;
+            if (singleBtn) singleBtn.textContent = '🔄 Re-Import Packs';
+          } else {
+            failed++;
+            failedNames.push(item.name);
+            if (badge) {
+              badge.style.display = 'inline';
+              badge.style.color = '#DC2626';
+              badge.textContent = '⚠️ Failed';
+            }
+          }
+
+          const pct = Math.round(((i + 1) / queue.length) * 100);
+          if (bar) bar.style.width = `${pct}%`;
+          if (statsLbl) statsLbl.textContent = `Added: ${added} • Failed: ${failed} (${pct}%)`;
+
+          if ((i + 1) % 10 === 0) {
+            renderAdminProducts(currentAdminProducts);
+          }
+
+          if (i < queue.length - 1 && !topixBulkCancelRequested) {
+            await new Promise(r => setTimeout(r, 2200));
+          }
+        }
+      } catch (err) {
+        if (err && err.message === 'Unauthorized') {
+          topixBulkCancelRequested = true;
+        }
+      } finally {
+        topixBulkImportRunning = false;
+        if (stopBtn) stopBtn.style.display = 'none';
+        if (skipChk) skipChk.disabled = false;
+
+        if (statusLbl) {
+          statusLbl.textContent = topixBulkCancelRequested
+            ? `Stopped cleanly — ${added} added, ${failed} failed.`
+            : (failed === 0
+              ? `✅ Completed! Added all ${added} products from Topix.`
+              : `Finished: ${added} added, ${failed} failed (${failedNames.slice(0, 3).join(', ')}${failed > 3 ? '...' : ''}).`);
+        }
+
+        await loadProducts();
+        populatePriceSyncScopes();
+        const q = (document.getElementById('topixCatalogSearch').value || '').toLowerCase().trim();
+        const visible = q ? availableTopixGames.filter(g => g.name.toLowerCase().includes(q) || g.code.toLowerCase().includes(q)) : availableTopixGames;
+        updateTopixImportSummary(visible.length);
+        window.showToast(`One-by-one import finished: ${added} added${failed ? `, ${failed} failed` : ''}`, failed ? 'error' : 'pink');
+      }
+    });
 
     // Review & Customize Modal Flow (Loads ALL packs + live Topix requirements)
     window.importTopixGame = async (code, name, image) => {
@@ -4247,11 +4603,13 @@
       let reqMeta = null;
       try {
         const [catRes, reqRes] = await Promise.all([
-          adminFetch(`/api/admin/topix/catalog/${code}`),
-          adminFetch(`/api/admin/topix/requirements/${code}`).catch(() => null)
+          adminFetchSlow(`/api/admin/topix/catalog/${code}`, {}, 45000),
+          adminFetchSlow(`/api/admin/topix/requirements/${code}`, {}, 35000).catch(() => null)
         ]);
         if (catRes && catRes.success && catRes.denominations) {
           denoms = catRes.denominations;
+        } else if (catRes && !catRes.success) {
+          window.showToast(catRes.error || `Could not fetch packs for ${name}`, 'error');
         }
         if (reqRes && reqRes.success && reqRes.requirements) {
           reqMeta = reqRes.requirements;
@@ -5669,6 +6027,7 @@
     document.querySelectorAll('.admin-modal-overlay').forEach(overlay => {
       overlay.addEventListener('click', (e) => {
         if (e.target === overlay && overlay.id !== 'loginModalOverlay') {
+          if (overlay.id === 'topixImportModal' && topixBulkImportRunning) return;
           overlay.classList.remove('open');
         }
       });

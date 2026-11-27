@@ -163,10 +163,23 @@ function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000) {
         let raw = '';
         res.on('data', chunk => { raw += chunk; });
         res.on('end', () => {
+          const retryHdr = parseInt(res.headers['retry-after'], 10);
           try {
-            finish(JSON.parse(raw));
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+              Object.defineProperty(parsed, '_httpStatus', { value: res.statusCode, enumerable: false, configurable: true });
+              if (Number.isFinite(retryHdr) && retryHdr > 0) {
+                Object.defineProperty(parsed, '_retryAfterSec', { value: retryHdr, enumerable: false, configurable: true });
+              }
+            }
+            finish(parsed);
           } catch (e) {
-            finish({ code: res.statusCode, message: raw });
+            const errObj = { code: res.statusCode, message: raw };
+            Object.defineProperty(errObj, '_httpStatus', { value: res.statusCode, enumerable: false, configurable: true });
+            if (Number.isFinite(retryHdr) && retryHdr > 0) {
+              Object.defineProperty(errObj, '_retryAfterSec', { value: retryHdr, enumerable: false, configurable: true });
+            }
+            finish(errObj);
           }
         });
       });
@@ -188,33 +201,64 @@ function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000) {
   });
 }
 
-// Topix Client Interface
+// Topix Client Interface (generous timeouts to avoid API timeout errors)
 const topix = {
   checkId: async ({ game, userid, serverid, charname }) => {
-    return topixPost('/checkid', { game, userid, serverid, charname }, Boolean(TOPIX_CONFIG.apiKey), 10000);
+    return topixPost('/checkid', { game, userid, serverid, charname }, Boolean(TOPIX_CONFIG.apiKey), 15000);
   },
   getPricelist: async (game) => {
-    return topixPost('/topix_api_denominations', { game, currency: 'USD' });
+    return topixPost('/topix_api_denominations', { game, currency: 'USD' }, true, 25000);
   },
   submitOrder: async ({ game, userid, serverid, charname, denom, reference }) => {
-    return topixPost('/topix_reseller_topup_api', { game, userid, serverid, charname, denom, reference });
+    return topixPost('/topix_reseller_topup_api', { game, userid, serverid, charname, denom, reference }, true, 25000);
   },
   trackOrder: async (orderId) => {
-    return topixPost('/track_order', { order_id: orderId });
+    return topixPost('/track_order', { order_id: orderId }, true, 20000);
   },
   getBalance: async () => {
-    return topixPost('/topix_api_balance', {});
+    return topixPost('/topix_api_balance', {}, true, 20000);
   },
   getGamesData: async () => {
-    return topixPost('/topix_games_data', {});
+    return topixPost('/topix_games_data', {}, true, 30000);
   },
   getServerData: async (game) => {
-    return topixPost('/topix_servers_list', { game });
+    return topixPost('/topix_servers_list', { game }, true, 25000);
   },
   getGameFields: async (game) => {
-    return topixPost('/topix_game_fields', { game });
+    return topixPost('/topix_game_fields', { game }, true, 25000);
   }
 };
+
+function extractRetryAfterSeconds(res, fallback = 14) {
+  if (!res || typeof res !== 'object') return fallback;
+  if (Number.isFinite(Number(res._retryAfterSec)) && Number(res._retryAfterSec) > 0) {
+    return Math.min(65, Math.max(2, Number(res._retryAfterSec)));
+  }
+  const msg = String(res.message || res.error || res.detail || '');
+  const m = msg.match(/try\s+again\s+in\s+(\d+)\s*s/i) || msg.match(/(\d+)\s*(?:s|sec|seconds)/i);
+  if (m) {
+    return Math.min(65, Math.max(2, parseInt(m[1], 10)));
+  }
+  return fallback;
+}
+
+async function callTopixWithRetry(fn, { retries = 1, retryDelayMs = 2500, respectRateLimitHeader = true } = {}) {
+  let res = await fn();
+  for (let attempt = 0; attempt < retries; attempt++) {
+    const code = res && Number(res.code);
+    const httpStatus = res && Number(res._httpStatus);
+    const msg = res && String(res.message || res.error || res.detail || '');
+    const isRateLimited = code === 429 || httpStatus === 429 || /rate\s*limit|too\s*many|throttle/i.test(msg);
+    const retryable = !res || isRateLimited || code === 504 || code >= 500 || /timed out/i.test(msg);
+    if (!retryable) return res;
+    const waitMs = (isRateLimited && respectRateLimitHeader)
+      ? (extractRetryAfterSeconds(res, 14) + 1) * 1000
+      : retryDelayMs * (attempt + 1);
+    await new Promise(r => setTimeout(r, waitMs));
+    res = await fn();
+  }
+  return res;
+}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -1672,22 +1716,50 @@ app.patch('/api/admin/games/:id/toggle-active', requireAdminAuth, async (req, re
   }
 });
 
-// 7. Live Wholesale Games List from Topix for 1-Click Import
+// 7. Live Wholesale Games List from Topix for 1-Click Import (returns ALL games A-Z)
 app.get('/api/admin/topix/available-games', requireAdminAuth, async (req, res) => {
   try {
-    const data = await topix.getGamesData();
-    if (data && data.info) {
+    const data = await callTopixWithRetry(() => topix.getGamesData(), { retries: 1, retryDelayMs: 2500 });
+    if (isTopixRateLimitResponse(data)) {
+      return res.status(429).json({
+        success: false,
+        rateLimited: true,
+        error: data.message || 'Topix API rate limit hit while loading games. Please wait a moment and try again.'
+      });
+    }
+    if (data && Array.isArray(data.info)) {
+      const list = data.info.map(item => ({
+        code: String(item.code || item.game || item.id || '').trim(),
+        name: String(item.name || item.title || item.code || '').trim(),
+        image: item.image || item.img || null
+      })).filter(g => g.code).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
+      return res.json({ success: true, total: list.length, games: list });
+    }
+    if (data && data.info && typeof data.info === 'object') {
       const list = Object.entries(data.info).map(([code, val]) => {
+        if (val && typeof val === 'object') {
+          return {
+            code: String(val.code || code).trim(),
+            name: String(val.name || val.title || code).trim(),
+            image: val.image || val.img || null
+          };
+        }
         const [name, img] = String(val).split('|');
         return {
           code,
-          name: name || code,
-          image: img || null
+          name: (name && name.trim()) || code,
+          image: img ? img.trim() : null
         };
       }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
-      return res.json({ success: true, games: list });
+      return res.json({ success: true, total: list.length, games: list });
     }
-    res.json({ success: true, games: [] });
+    if (data && Number(data.code) >= 400) {
+      return res.status(Number(data.code) === 504 ? 504 : 502).json({
+        success: false,
+        error: data.message || 'Failed to load Topix games list.'
+      });
+    }
+    res.json({ success: true, total: 0, games: [] });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1696,8 +1768,24 @@ app.get('/api/admin/topix/available-games', requireAdminAuth, async (req, res) =
 // 8. Live Wholesale Denominations for a Topix Game Code (for quick package import)
 app.get('/api/admin/topix/catalog/:gameCode', requireAdminAuth, async (req, res) => {
   try {
-    const data = await topix.getPricelist(req.params.gameCode);
-    res.json({ success: true, denominations: data || {} });
+    const data = await callTopixWithRetry(() => topix.getPricelist(req.params.gameCode), { retries: 1 });
+    if (isTopixRateLimitResponse(data)) {
+      return res.status(429).json({
+        success: false,
+        rateLimited: true,
+        retryAfterSeconds: extractRetryAfterSeconds(data, 14),
+        error: data.message || 'Topix API rate limit hit. Please wait a moment and try again.'
+      });
+    }
+    if (!data || (data.code && Number(data.code) >= 400)) {
+      return res.status(Number(data?.code) === 504 ? 504 : 502).json({
+        success: false,
+        error: (data && data.message) || 'Failed to load Topix denominations'
+      });
+    }
+    const entries = extractTopixDenomEntries(data);
+    const cleanDenoms = Object.fromEntries(entries);
+    res.json({ success: true, denominations: cleanDenoms });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1761,10 +1849,38 @@ function parseTopixAmount(denomKey) {
   return 1;
 }
 
+function extractTopixDenomEntries(priceRes) {
+  if (!priceRes || typeof priceRes !== 'object') return [];
+  const IGNORED_KEYS = new Set(['code', 'status', 'message', 'error', 'detail', 'success', 'currency']);
+  let source = priceRes;
+  if (priceRes.info && typeof priceRes.info === 'object' && !Array.isArray(priceRes.info)) {
+    source = priceRes.info;
+  } else if (priceRes.denominations && typeof priceRes.denominations === 'object' && !Array.isArray(priceRes.denominations)) {
+    source = priceRes.denominations;
+  } else if (priceRes.data && typeof priceRes.data === 'object' && !Array.isArray(priceRes.data)) {
+    source = priceRes.data;
+  }
+  if (Array.isArray(source)) {
+    return source
+      .map(item => {
+        if (!item || typeof item !== 'object') return null;
+        const k = String(item.denom ?? item.name ?? item.id ?? '').trim();
+        const v = Number(item.price ?? item.rawPrice ?? item.amount_usd ?? item.rate);
+        return (k && Number.isFinite(v) && v > 0) ? [k, v] : null;
+      })
+      .filter(Boolean);
+  }
+  return Object.entries(source).filter(([k, v]) => {
+    if (IGNORED_KEYS.has(String(k).trim().toLowerCase())) return false;
+    const num = Number(v);
+    return Number.isFinite(num) && num > 0;
+  }).map(([k, v]) => [String(k).trim(), Number(v)]);
+}
+
 // 9. 1-Click Auto Import Product from Topix with All Packs & Exact Names
 app.post('/api/admin/topix/auto-import', requireAdminAuth, async (req, res) => {
   try {
-    const { gameCode, name, image, category } = req.body;
+    const { gameCode, name, image, category, allowFallbackPack } = req.body;
     if (!gameCode) {
       return res.status(400).json({ success: false, error: 'Topix Game Code is required' });
     }
@@ -1773,27 +1889,59 @@ app.post('/api/admin/topix/auto-import', requireAdminAuth, async (req, res) => {
     const gameName = String(name || code).trim();
     const cleanId = code.toLowerCase().replace(/[^a-z0-9_-]/g, '');
 
-    // 1. Fetch live denominations & field requirements in parallel from Topix
-    let denoms = {};
+    // 1. Fetch live denominations sequentially; return 429 + retryAfterSeconds fast so client handles cooldown visibly
+    const priceRes = await topix.getPricelist(code);
+    if (isTopixRateLimitResponse(priceRes)) {
+      const waitSec = extractRetryAfterSeconds(priceRes, 14);
+      return res.status(429).json({
+        success: false,
+        rateLimited: true,
+        retryable: true,
+        retryAfterSeconds: waitSec,
+        error: `Topix rate limit hit (${waitSec}s cooldown) while importing ${gameName}.`
+      });
+    }
+    if (priceRes && (Number(priceRes.code) === 504 || Number(priceRes._httpStatus) === 504)) {
+      return res.status(504).json({
+        success: false,
+        retryable: true,
+        error: `Topix denominations request timed out for ${gameName}.`
+      });
+    }
+    if (!priceRes || typeof priceRes !== 'object' || (priceRes.code && Number(priceRes.code) >= 400)) {
+      return res.status(502).json({
+        success: false,
+        retryable: true,
+        error: (priceRes && (priceRes.message || priceRes.error)) || `Topix returned an error for ${gameName}.`
+      });
+    }
+
+    const denomEntries = extractTopixDenomEntries(priceRes);
+    if (denomEntries.length === 0 && !allowFallbackPack) {
+      return res.status(422).json({
+        success: false,
+        retryable: true,
+        error: `Topix returned 0 packs for "${gameName}" (${code}). Skipped saving dummy 1-pack placeholder.`
+      });
+    }
+
     let reqMeta = null;
+    await sleepMs(250);
     try {
-      const [priceRes, fieldsRes] = await Promise.all([
-        topix.getPricelist(code),
-        fetchTopixGameRequirements(code)
-      ]);
-      if (priceRes && typeof priceRes === 'object' && !priceRes.code) {
-        denoms = priceRes;
-      }
+      const fieldsRes = await callTopixWithRetry(() => fetchTopixGameRequirements(code), { retries: 1 });
       if (fieldsRes && fieldsRes.found) {
         reqMeta = fieldsRes;
       }
     } catch (e) {
-      console.warn(`[Auto-Import] Failed to fetch Topix data for ${code}:`, e.message);
+      console.warn(`[Auto-Import] Requirements fetch warning for ${code}:`, e.message);
     }
 
     // 2. Determine currency info, saved profit margin, & Topix requirements
     const currencyInfo = getGameCurrencyInfo(code, gameName);
-    const savedMargin = Number(await db.getSetting('defaultProfitPercent', 15)) || 15;
+    const rawSavedMargin = await db.getSetting('defaultProfitPercent', 15);
+    const savedMargin = (rawSavedMargin !== null && rawSavedMargin !== undefined && !isNaN(Number(rawSavedMargin)))
+      ? Number(rawSavedMargin)
+      : 15;
     const isVoucher = reqMeta ? reqMeta.isVoucher : false;
     const requiresZone = reqMeta ? reqMeta.requiresZone : (code.includes('mlbb') || code.includes('genshin') || code.includes('honkai') || code.includes('tower'));
     const requiresCharname = reqMeta ? reqMeta.requiresCharname : false;
@@ -1802,7 +1950,6 @@ app.post('/api/admin/topix/auto-import', requireAdminAuth, async (req, res) => {
     const flowType = reqMeta ? reqMeta.flowType : (isVoucher ? 'Voucher Code' : (requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up'));
 
     // 3. Build ALL packages from wholesale denoms
-    const denomEntries = Object.entries(denoms);
     let packages = [];
 
     if (denomEntries.length > 0) {
@@ -1957,7 +2104,8 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
       let data = await topix.getPricelist(code);
       if (isTopixRateLimitResponse(data)) {
         rateLimited = true;
-        await sleepMs(1600);
+        const waitMs = (extractRetryAfterSeconds(data, 14) + 1) * 1000;
+        await sleepMs(waitMs);
         data = await topix.getPricelist(code);
       }
       if (isValidTopixPricelist(data)) {
