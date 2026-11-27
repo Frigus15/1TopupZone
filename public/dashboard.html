@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard | 1Topupzone</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="site-header-container">
+    <div class="site-navbar">
+      <div class="nav-left">
+        <button class="mobile-hamburger-btn" id="mobileMenuToggle" aria-label="Open menu">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+        <a href="index.html" class="brand-link">
+          <div class="brand-logo-badge neu-convex"><span class="brand-gaming-icon">⚡</span></div>
+          <span class="brand-title">1Topup<span class="pink-text">zone</span></span>
+        </a>
+      </div>
+      <nav class="nav-middle">
+        <a href="index.html" class="nav-tab-link"><span class="nav-link-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="nav-tab-link"><span class="nav-link-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="nav-tab-link"><span class="nav-link-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="nav-tab-link active"><span class="nav-link-icon">📊</span><span>Dashboard</span></a>
+      </nav>
+      <div class="nav-right">
+        <div class="header-balance-pill neu-convex" id="headerWalletPill" title="Open Wallet">
+          <span class="wallet-icon">💳</span>
+          <span class="wallet-amt" id="headerBalance">0.00 USDT</span>
+          <span class="wallet-add-icon">+</span>
+        </div>
+        <a href="dashboard.html" class="nav-profile-btn neu-convex" style="text-decoration:none;">
+          <div class="profile-avatar-mini neu-pressed"><span>👤</span></div>
+          <span class="profile-label">Sign In</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer-overlay hidden" id="mobileDrawer">
+    <div class="mobile-drawer-content neu-convex">
+      <div class="drawer-header borderless-drawer-header">
+        <span class="drawer-huge-brand">1topup<span class="pink-text">zone</span></span>
+        <button class="modal-close-btn small-close borderless-close" id="closeMobileDrawer" aria-label="Close menu">✕</button>
+      </div>
+      <nav class="drawer-nav-list clean-drawer-nav">
+        <a href="index.html" class="drawer-nav-item"><span class="nav-item-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="drawer-nav-item"><span class="nav-item-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="drawer-nav-item"><span class="nav-item-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="drawer-nav-item active"><span class="nav-item-icon">📊</span><span>Dashboard</span></a>
+        <a href="wallet.html" class="drawer-nav-item"><span class="nav-item-icon">💳</span><span>Wallet</span></a>
+        <a href="queries.html" class="drawer-nav-item"><span class="nav-item-icon">💬</span><span>My Queries</span></a>
+        <a href="track-order.html" class="drawer-nav-item"><span class="nav-item-icon">🔍</span><span>Track Order</span></a>
+        <a href="contact.html" class="drawer-nav-item"><span class="nav-item-icon">🎧</span><span>Contact Us</span></a>
+        <a href="about.html" class="drawer-nav-item"><span class="nav-item-icon">ℹ️</span><span>About Us</span></a>
+        <button class="drawer-nav-item signout-nav-item" id="drawerNavSignout"><span class="nav-item-icon">🚪</span><span>Sign Out</span></button>
+      </nav>
+    </div>
+  </div>
+
+  <main class="subpage-shell">
+    <div class="page-header-card">
+      <div>
+        <h1>📊 Account Dashboard</h1>
+        <p>Live account summary, USDT balance overview, and automated recharge performance.</p>
+      </div>
+      <a href="wallet.html" class="neu-btn pink-btn" style="text-decoration:none; padding:0.7rem 1.25rem;">💳 Add Balance Info</a>
+    </div>
+
+    <div class="subpage-grid-3">
+      <div class="stat-tile">
+        <span class="stat-tile-label">Available Wallet</span>
+        <span class="stat-tile-val" id="dashWalletBal">0.00 USDT</span>
+      </div>
+      <div class="stat-tile">
+        <span class="stat-tile-label">Platform Volume</span>
+        <span class="stat-tile-val" id="dashMonthlyVol">0.00 USDT</span>
+      </div>
+      <div class="stat-tile">
+        <span class="stat-tile-label">Delivery Speed</span>
+        <span class="stat-tile-val">Instant ⚡</span>
+      </div>
+    </div>
+
+    <div class="subpage-grid-2">
+      <div class="page-card">
+        <h2>Quick Navigation</h2>
+        <div id="dashQuickNavList" style="display:flex; flex-direction:column; gap:0.65rem;">
+          <a href="orders.html" class="drawer-nav-item" style="text-decoration:none;">📦 View My Orders</a>
+          <a href="wallet.html" class="drawer-nav-item" style="text-decoration:none;">💳 Wallet &amp; Add Balance Info</a>
+          <a href="queries.html" class="drawer-nav-item" style="text-decoration:none;">💬 My Support Queries</a>
+          <a href="track-order.html" class="drawer-nav-item" style="text-decoration:none;">🔍 Track an Order ID</a>
+        </div>
+      </div>
+      <div class="page-card">
+        <h2>Account Profile &amp; Security</h2>
+        <div id="dashProfileArea">
+          <p style="color:var(--text-muted);">Checking session...</p>
+        </div>
+      </div>
+    </div>
+
+    <footer class="clean-site-footer">
+      <div class="footer-legal-links">
+        <a href="terms.html" class="footer-link-btn" style="text-decoration:none;">Terms &amp; Conditions</a>
+        <span class="footer-sep">•</span>
+        <a href="refund-policy.html" class="footer-link-btn" style="text-decoration:none;">Refund &amp; Return Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="privacy-policy.html" class="footer-link-btn" style="text-decoration:none;">Privacy Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="contact.html" class="footer-link-btn" style="text-decoration:none;">Contact Us</a>
+      </div>
+      <p class="footer-copyright">© 2026 1Topupzone. All payments processed in USDT. Instant Gaming Recharge Platform.</p>
+    </footer>
+  </main>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="common.js"></script>
+  <script>
+    async function loadDashboardPage() {
+      try {
+        const [meRes, sRes] = await Promise.all([fetch('/api/auth/me'), fetch('/api/stats')]);
+        const meData = await meRes.json();
+        const sData = await sRes.json();
+        if (sData.success && sData.stats) {
+          document.getElementById('dashMonthlyVol').textContent = sData.stats.totalMonthlyVolume;
+        }
+        const prof = document.getElementById('dashProfileArea');
+        if (meData.authenticated && meData.user) {
+          const u = meData.user;
+          const esc = window.escapeHtml;
+          document.getElementById('dashWalletBal').textContent = `${Number(u.walletBalance || 0).toFixed(2)} USDT`;
+          prof.innerHTML = `
+            <p><strong>Account:</strong> ${esc(u.username)} (<code>${esc(u.id)}</code>)</p>
+            <p><strong>Email:</strong> ${esc(u.email || '-')}</p>
+            <p><strong>Account Tier:</strong> ${esc(u.role || 'Customer')}</p>
+            <p><strong>Completed / Total Orders:</strong> ${Number(u.orderCount || 0)} (${Number(u.totalSpent || 0).toFixed(2)} USDT spent)</p>
+            <p><strong>Wallet Funding:</strong> Admin-Managed Manual Balance Credits</p>
+            <div style="display:flex; gap:0.6rem; flex-wrap:wrap; margin-top:0.85rem;">
+              ${u.isAdmin ? `<a href="admin.html" class="neu-btn pink-btn" style="padding:0.55rem 1rem; font-size:0.82rem; text-decoration:none;">🛡️ Open Admin Panel</a>` : ''}
+              <button type="button" class="neu-btn" onclick="openChangePasswordModal()" style="padding:0.55rem 1rem; font-size:0.82rem;">🔒 Change Password</button>
+              <button type="button" class="neu-btn" onclick="logoutCustomer()" style="padding:0.55rem 1rem; font-size:0.82rem; color:#DC2626;">🚪 Sign Out</button>
+            </div>
+          `;
+          const qNav = document.getElementById('dashQuickNavList');
+          const existingAdminNav = document.getElementById('dashAdminNavLink');
+          if (u.isAdmin && qNav && !existingAdminNav) {
+            const link = document.createElement('a');
+            link.id = 'dashAdminNavLink';
+            link.href = 'admin.html';
+            link.className = 'drawer-nav-item';
+            link.style.cssText = 'text-decoration:none; color:var(--hot-pink); font-weight:800;';
+            link.textContent = '🛡️ Open Admin Control Panel';
+            qNav.insertBefore(link, qNav.firstChild);
+          } else if (!u.isAdmin && existingAdminNav) {
+            existingAdminNav.remove();
+          }
+        } else {
+          const existingAdminNav = document.getElementById('dashAdminNavLink');
+          if (existingAdminNav) existingAdminNav.remove();
+          document.getElementById('dashWalletBal').textContent = '0.00 USDT';
+          prof.innerHTML = `
+            <p style="color:var(--text-muted); margin-bottom:0.85rem;">You are not signed in. Sign in to manage your USDT wallet and order history.</p>
+            <button type="button" class="neu-btn pink-btn" onclick="openCustomerAuthModal('login')" style="padding:0.6rem 1.25rem;">⚡ Sign In / Register</button>
+          `;
+        }
+      } catch (e) {}
+    }
+    window.onCustomerAuthChanged = () => loadDashboardPage();
+    loadDashboardPage();
+  </script>
+</body>
+</html>
+

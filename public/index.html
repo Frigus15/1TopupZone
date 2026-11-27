@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1TopupZone • Automated Gaming Top-Up Platform</title>
+  
+  <!-- Google Fonts: Poppins -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- WIDE TOP NAVIGATION BAR -->
+  <header class="site-header-container" id="home">
+    <div class="site-navbar neu-convex">
+      
+      <!-- VERY LEFT: Hamburger (Mobile) + Website Name -->
+      <div class="nav-left">
+        <button class="neu-icon-btn mobile-hamburger-btn" id="mobileMenuToggle" title="Open Navigation Menu" aria-label="Toggle Navigation Menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <a href="#home" class="brand-link" id="brandLogoLink">
+          <div class="brand-logo-badge neu-pressed">
+            <span class="brand-gaming-icon">⚡</span>
+          </div>
+          <div class="brand-name-wrap">
+            <span class="brand-title">1Topup<span class="pink-text">Zone</span></span>
+          </div>
+        </a>
+      </div>
+
+      <!-- MIDDLE: Navigation Links -->
+      <nav class="nav-middle">
+        <a href="#home" class="nav-tab-link active" id="navHome">
+          <span class="nav-link-icon">🏠</span>
+          <span>Home</span>
+        </a>
+        <a href="#gamesSection" class="nav-tab-link" id="navGames">
+          <span class="nav-link-icon">🎮</span>
+          <span>Games</span>
+        </a>
+        <a href="orders.html" class="nav-tab-link">
+          <span class="nav-link-icon">📦</span>
+          <span>Orders</span>
+        </a>
+        <a href="dashboard.html" class="nav-tab-link">
+          <span class="nav-link-icon">📊</span>
+          <span>Dashboard</span>
+        </a>
+      </nav>
+
+      <!-- RIGHT: Search Button, Wallet Balance, Profile Button -->
+      <div class="nav-right">
+        <!-- Search Button to search games -->
+        <button class="nav-search-trigger" id="openSearchBtn" title="Search Games">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <span class="search-label">Search Games</span>
+        </button>
+
+        <!-- Wallet Balance (USDT) -->
+        <div class="header-balance-pill neu-convex" id="headerWalletPill" title="Open Wallet">
+          <span class="wallet-icon">💳</span>
+          <span class="wallet-amt" id="headerBalance">0.00 USDT</span>
+          <span class="wallet-add-icon">+</span>
+        </div>
+
+        <!-- Profile Button -->
+        <button class="nav-profile-btn neu-convex" id="openProfileBtn" title="Sign In / Profile">
+          <div class="profile-avatar-mini neu-pressed">
+            <span>👤</span>
+          </div>
+          <span class="profile-label">Sign In</span>
+        </button>
+      </div>
+
+    </div>
+  </header>
+
+  <!-- MOBILE HAMBURGER MENU DRAWER -->
+  <div class="mobile-drawer-overlay hidden" id="mobileDrawer">
+    <div class="mobile-drawer-content neu-convex">
+      
+      <!-- Drawer Top: 1topupzone in huge bold letter, no lightning emote, no borders -->
+      <div class="drawer-header borderless-drawer-header">
+        <span class="drawer-huge-brand">1Topup<span class="pink-text">zone</span></span>
+        <button class="modal-close-btn small-close borderless-close" id="closeMobileDrawer" aria-label="Close menu">✕</button>
+      </div>
+
+      <!-- Navigation Links in Drawer: Exactly the 10 requested items and nothing else -->
+      <nav class="drawer-nav-list clean-drawer-nav">
+        <a href="index.html" class="drawer-nav-item active" id="drawerNavHome">
+          <span class="nav-item-icon">🏠</span>
+          <span>Home</span>
+        </a>
+        <a href="#gamesSection" class="drawer-nav-item" id="drawerNavGames">
+          <span class="nav-item-icon">🎮</span>
+          <span>Games</span>
+        </a>
+        <a href="orders.html" class="drawer-nav-item">
+          <span class="nav-item-icon">📦</span>
+          <span>Orders</span>
+        </a>
+        <a href="dashboard.html" class="drawer-nav-item">
+          <span class="nav-item-icon">📊</span>
+          <span>Dashboard</span>
+        </a>
+        <a href="wallet.html" class="drawer-nav-item">
+          <span class="nav-item-icon">💳</span>
+          <span>Wallet</span>
+        </a>
+        <a href="queries.html" class="drawer-nav-item">
+          <span class="nav-item-icon">💬</span>
+          <span>My Queries</span>
+        </a>
+        <a href="track-order.html" class="drawer-nav-item">
+          <span class="nav-item-icon">🔍</span>
+          <span>Track Order</span>
+        </a>
+        <a href="contact.html" class="drawer-nav-item">
+          <span class="nav-item-icon">🎧</span>
+          <span>Contact Us</span>
+        </a>
+        <a href="about.html" class="drawer-nav-item">
+          <span class="nav-item-icon">ℹ️</span>
+          <span>About Us</span>
+        </a>
+        <button class="drawer-nav-item signout-nav-item" id="drawerNavSignout">
+          <span class="nav-item-icon">🚪</span>
+          <span>Sign Out</span>
+        </button>
+      </nav>
+
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div class="app-layout">
+
+    <!-- LEFT FLOATING WIDGETS (Matching Reference UI) -->
+    <aside class="side-panel left-panel">
+      <!-- Total Balance Card -->
+      <div class="neu-card balance-widget">
+        <div class="card-head">
+          <span class="widget-subtitle">TOTAL BALANCE</span>
+          <button class="neu-icon-btn small-btn add-fund-btn" title="Add Funds">+</button>
+        </div>
+        <div class="balance-display">
+          <span class="currency-symbol">USDT</span>
+          <span class="balance-amount" id="widgetBalance">0.00</span>
+        </div>
+        <div class="sparkline-container">
+          <svg class="sparkline" viewBox="0 0 100 35" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="sparkGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#144333" />
+                <stop offset="100%" stop-color="#FF2387" />
+              </linearGradient>
+            </defs>
+            <path d="M0,28 Q15,10 30,22 T60,8 T85,18 T100,4" fill="none" stroke="url(#sparkGradient)" stroke-width="2.5" />
+          </svg>
+          <div class="spark-labels">
+            <span>Daily Volume</span>
+            <span class="spark-change">+18.5% ↗</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Top-Up Widget -->
+      <div class="neu-card promo-feature-widget">
+        <div class="feature-icon-badge">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+            <line x1="19" y1="8" x2="19" y2="14"></line>
+            <line x1="22" y1="11" x2="16" y2="11"></line>
+          </svg>
+        </div>
+        <h4>TOP-UP WITH ID</h4>
+        <p class="tagline">Fast • Safe • Trusted</p>
+        <p class="sub-desc">No password needed. Enter your Player ID for instant in-game USDT credit.</p>
+        <button class="neu-btn primary-btn full-width" id="quickTopupBtn">Direct Top-Up</button>
+      </div>
+
+      <!-- 100% Protected Secure Payment Widget -->
+      <div class="neu-card secure-widget">
+        <div class="shield-icon">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="M9 12l2 2 4-4"></path>
+          </svg>
+        </div>
+        <h4>SECURE WALLET</h4>
+        <span class="highlight-pink">ADMIN MANAGED</span>
+        <p>Fast wallet balance checkout. Contact our Admin anytime to top up your account balance manually.</p>
+      </div>
+    </aside>
+
+    <!-- CENTER MAIN HUB (Interactive Gaming Portal) -->
+    <main class="center-stage">
+
+      <!-- Promotional Hero Banner Slider -->
+      <section class="hero-carousel-container">
+        <div class="neu-card hero-carousel neu-convex">
+          <div class="hero-slides" id="heroSlides">
+            
+            <div class="hero-slide active" style="background-image: linear-gradient(90deg, rgba(20,66,52,0.92) 0%, rgba(20,66,52,0.65) 55%, rgba(255,26,117,0.35) 100%), url('https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=1200&q=80');">
+              <div class="hero-content">
+                <span class="hero-badge neu-pressed">WELCOME TO 1TOPUPZONE</span>
+                <h2>INSTANT AUTOMATED <span class="pink-text">USDT TOP-UP</span></h2>
+                <p>Fast direct API in-game delivery in under 30 seconds • Safe, reliable & 100% Guaranteed</p>
+                <div class="hero-features-chips">
+                  <span>⚡ Instant API Delivery</span>
+                  <span>🛡️ Official Partner</span>
+                  <span>💎 Instant USDT Credits</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="hero-slide" style="background-image: linear-gradient(90deg, rgba(20,66,52,0.92) 0%, rgba(20,66,52,0.65) 55%, rgba(255,26,117,0.35) 100%), url('https://images.unsplash.com/photo-1579373903781-fd5c0c30c4cd?auto=format&fit=crop&w=1200&q=80');">
+              <div class="hero-content">
+                <span class="hero-badge neu-pressed">LIVE API CHECK</span>
+                <h2>FAST PLAYER ID <span class="pink-text">VERIFICATION</span></h2>
+                <p>Verify your in-game nickname instantly against official publisher servers before placing your order.</p>
+                <div class="hero-features-chips">
+                  <span>✓ Instant IGN Check</span>
+                  <span>🎯 ID Only</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="hero-slide" style="background-image: linear-gradient(90deg, rgba(20,66,52,0.92) 0%, rgba(20,66,52,0.65) 55%, rgba(255,26,117,0.35) 100%), url('https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80');">
+              <div class="hero-content">
+                <span class="hero-badge neu-pressed">REAL-TIME CATALOG</span>
+                <h2>OFFICIAL PACKS &amp; <span class="pink-text">WALLET CHECKOUT</span></h2>
+                <p>Zero account password required • Direct publisher dispatch paid cleanly from your account wallet.</p>
+                <div class="hero-features-chips">
+                  <span>🔒 Account Safe</span>
+                  <span>⚡ Instant Dispatch</span>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Carousel Dots -->
+          <div class="carousel-nav">
+            <div class="carousel-dots" id="carouselDots">
+              <span class="dot active"></span>
+              <span class="dot"></span>
+              <span class="dot"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Announcement Status Marquee (No live orders) -->
+      <!-- Platform Marquee Moving Line -->
+      <div class="platform-marquee-wrap neu-pressed">
+        <div class="marquee-track">
+          <div class="marquee-text">
+            <span>⚡ 1TopupZone • Official Automated Gaming Top-Up Platform</span>
+            <span class="marquee-sep">•</span>
+            <span>💳 Instant Wallet Balance Checkout • Contact Admin to Add Funds</span>
+            <span class="marquee-sep">•</span>
+            <span>🚀 100% Automated In-Game ID Delivery Under 30 Seconds</span>
+            <span class="marquee-sep">•</span>
+            <span>🛡️ Official Publisher API Partner • Zero Ban Risk Guaranteed</span>
+            <span class="marquee-sep">•</span>
+            <span>🎧 24/7 Dedicated Live Support & Instant Auto-Dispatched Credits</span>
+            <span class="marquee-sep">•</span>
+            <span>⚡ 1TopupZone • Official Automated Gaming Top-Up Platform</span>
+            <span class="marquee-sep">•</span>
+            <span>💳 Instant Wallet Balance Checkout • Contact Admin to Add Funds</span>
+            <span class="marquee-sep">•</span>
+            <span>🚀 100% Automated In-Game ID Delivery Under 30 Seconds</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Search for Games & Live Interactive Dropdown -->
+      <section class="games-section" id="gamesSection">
+        <div class="games-search-header neu-convex">
+          <div class="games-search-input-wrap neu-pressed" id="gamesSearchWrap">
+            <svg class="search-icon-svg" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="text" id="gameSearchInput" placeholder="Search or select a game..." autocomplete="off" />
+            <button class="clear-search-btn" id="clearInlineSearchBtn" title="Clear search" style="display: none;">✕</button>
+            <button class="search-dropdown-toggle-btn" id="searchDropdownTrigger" title="Browse game list" aria-label="Toggle game list">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+          </div>
+
+          <!-- Interactive Search Dropdown Menu -->
+          <div class="games-search-dropdown-menu hidden" id="gameSearchDropdown">
+            <!-- Dynamically populated with game options by JavaScript -->
+          </div>
+        </div>
+
+        <!-- Dynamic Game Grid (Compact Slots) -->
+        <div class="game-grid" id="gameGrid">
+          <!-- Populated by JavaScript -->
+        </div>
+      </section>
+
+      <!-- Minimal Clean Required Pages Footer -->
+      <footer class="clean-site-footer">
+        <div class="footer-legal-links">
+          <a href="terms.html" class="footer-link-btn" style="text-decoration:none;">Terms &amp; Conditions</a>
+          <span class="footer-sep">•</span>
+          <a href="refund-policy.html" class="footer-link-btn" style="text-decoration:none;">Refund &amp; Return Policy</a>
+          <span class="footer-sep">•</span>
+          <a href="privacy-policy.html" class="footer-link-btn" style="text-decoration:none;">Privacy Policy</a>
+          <span class="footer-sep">•</span>
+          <a href="contact.html" class="footer-link-btn" style="text-decoration:none;">Contact Us</a>
+        </div>
+        <p class="footer-copyright">© 2026 1TopupZone • Official Automated Gaming Top-Up Platform • All Payments in USDT</p>
+      </footer>
+
+    </main>
+
+  </div> <!-- End App Layout -->
+
+  <!-- ================= MODALS & DRAWERS ================= -->
+
+  <!-- 1. FULL AUTOMATED TOP-UP MODAL (Interactive Checkout Flow) -->
+  <div class="modal-overlay hidden" id="topupModal">
+    <div class="modal-card neu-convex" id="topupModalContent">
+      <button class="modal-close-btn" id="closeTopupModal">✕</button>
+      
+      <!-- Modal Header -->
+      <div class="modal-game-header">
+        <img src="" alt="Game" id="modalGameImg" class="modal-avatar neu-pressed" />
+        <div class="modal-game-info">
+          <div class="game-meta-row">
+            <span class="modal-publisher" id="modalPublisher">Publisher</span>
+            <span class="badge-pink" id="modalGameBadge">Instant</span>
+          </div>
+          <h3 id="modalGameTitle">Free Fire Top-Up</h3>
+          <span class="status-indicator">🟢 Direct Game API Gateway Online</span>
+        </div>
+      </div>
+
+      <div class="modal-scroll-body">
+        
+        <!-- STEP 1: Enter Player ID & Zone -->
+        <div class="step-card neu-card">
+          <div class="step-header">
+            <span class="step-number">1</span>
+            <div>
+              <h4>Account Information</h4>
+              <p class="step-hint">Enter your in-game User ID. Our system verifies your name instantly.</p>
+            </div>
+          </div>
+
+          <div class="input-grid">
+            <div class="form-group">
+              <label for="inputPlayerId">Player ID / UID <span class="required">*</span></label>
+              <div class="input-wrap neu-pressed">
+                <input type="text" id="inputPlayerId" placeholder="e.g. 284910284" />
+              </div>
+            </div>
+
+            <div class="form-group" id="zoneIdGroup" style="display: none;">
+              <label for="inputZoneId">Zone ID / Server <span class="required">*</span></label>
+              <div class="input-wrap neu-pressed">
+                <input type="text" id="inputZoneId" placeholder="e.g. 2981" />
+              </div>
+            </div>
+          </div>
+
+          <div class="verify-action-row">
+            <button class="neu-btn secondary-btn" id="verifyPlayerBtn">
+              <span>⚡ Auto-Verify Nickname</span>
+            </button>
+            <div class="verify-result hidden" id="verifyResult">
+              <span class="verify-badge">✓ Verified</span>
+              <span class="verified-name" id="verifiedIGN">Player</span>
+              <span class="verified-region" id="verifiedRegion"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 2: Select Recharge Denomination -->
+        <div class="step-card neu-card">
+          <div class="step-header">
+            <span class="step-number">2</span>
+            <div>
+              <h4>Select Recharge Pack</h4>
+              <p class="step-hint" id="packHint">Choose your desired Diamonds / UC / Pass package.</p>
+            </div>
+          </div>
+
+          <div class="pack-grid" id="modalPackGrid">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+
+        <!-- STEP 3: Select Payment Method -->
+        <div class="step-card neu-card">
+          <div class="step-header">
+            <span class="step-number">3</span>
+            <div>
+              <h4>Payment Gateway</h4>
+              <p class="step-hint">Automatic instant payment processing.</p>
+            </div>
+          </div>
+
+          <div class="payment-methods-grid">
+            <label class="payment-option neu-pressed selected">
+              <input type="radio" name="paymentOption" value="wallet" checked />
+              <div class="pay-info">
+                <span class="pay-name">💰 1Topup Wallet</span>
+                <span class="pay-sub">Instant 1-Click • Balance: <span id="modalWalletBal">0.00 USDT</span></span>
+              </div>
+              <span class="instant-pill">Fastest</span>
+            </label>
+          </div>
+        </div>
+
+      </div> <!-- End Modal Scroll Body -->
+
+      <!-- Modal Bottom Checkout Summary Bar -->
+      <div class="modal-footer neu-convex">
+        <div class="checkout-summary">
+          <span class="summary-label">Total Payable:</span>
+          <span class="summary-price" id="modalTotalPrice">0.00 USDT</span>
+          <span class="selected-pack-label" id="modalSelectedPackSummary">No pack selected</span>
+        </div>
+        <button class="neu-btn primary-btn large-cta" id="submitOrderBtn" disabled>
+          <span>⚡ Instant Top-Up Now</span>
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 2. AUTOMATED API PROCESSING & RECEIPT MODAL -->
+  <div class="modal-overlay hidden" id="processingModal">
+    <div class="modal-card neu-convex processing-card">
+      
+      <!-- Live Processing Steps View -->
+      <div id="processingStepsView">
+        <div class="processing-header">
+          <div class="gear-spinner">⚙️</div>
+          <h3>AUTOMATED API PIPELINE</h3>
+          <p class="processing-subtitle">Communicating directly with official game servers...</p>
+        </div>
+
+        <div class="pipeline-progress-bar neu-pressed">
+          <div class="progress-fill" id="pipelineProgress"></div>
+        </div>
+
+        <div class="pipeline-steps-list" id="pipelineStepsList">
+          <div class="step-row" id="pstep1">
+            <span class="pstep-icon">⏳</span>
+            <span class="pstep-text">Securing USDT Payment Gateway & Token Handshake</span>
+          </div>
+          <div class="step-row" id="pstep2">
+            <span class="pstep-icon">⏳</span>
+            <span class="pstep-text">Validating In-Game Player ID with Publisher</span>
+          </div>
+          <div class="step-row" id="pstep3">
+            <span class="pstep-icon">⏳</span>
+            <span class="pstep-text">Authorizing Server In-App Purchase Dispatch</span>
+          </div>
+          <div class="step-row" id="pstep4">
+            <span class="pstep-icon">⏳</span>
+            <span class="pstep-text">Crediting Items to In-Game Mail / Inventory</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Completed Success Receipt View -->
+      <div id="receiptSuccessView" class="hidden">
+        <div class="success-icon-wrap">
+          <div class="success-ring neu-pressed">
+            <span>🎉</span>
+          </div>
+        </div>
+        <h3>TOP-UP DELIVERED!</h3>
+        <p class="success-msg">Your in-game items have been automatically injected into your account.</p>
+
+        <div class="receipt-box neu-pressed" id="printableReceipt">
+          <div class="receipt-row">
+            <span>Order ID:</span>
+            <strong id="receiptOrderId" class="pink-text">1TOPUPZONE2381683MSN</strong>
+          </div>
+          <div class="receipt-row">
+            <span>Game:</span>
+            <strong id="receiptGameName">Free Fire</strong>
+          </div>
+          <div class="receipt-row">
+            <span>Item / Pack:</span>
+            <strong id="receiptPack">610 Diamonds</strong>
+          </div>
+          <div class="receipt-row">
+            <span>Player ID:</span>
+            <span id="receiptPlayerId">284910284</span>
+          </div>
+          <div class="receipt-row">
+            <span>IGN (Nickname):</span>
+            <span id="receiptIGN">DragonSlayer_Pro</span>
+          </div>
+          <div class="receipt-row">
+            <span>Amount Paid:</span>
+            <strong id="receiptAmount">5.95 USDT</strong>
+          </div>
+          <div class="receipt-row">
+            <span>API Handshake Time:</span>
+            <span id="receiptLatency" class="green-text">1.1s (Ultra Fast)</span>
+          </div>
+        </div>
+
+        <div class="receipt-actions">
+          <button class="neu-btn primary-btn" id="doneReceiptBtn">Done & Continue</button>
+          <button class="neu-btn outline-btn" id="printReceiptBtn">🖨️ Print Receipt</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 3. WALLET & TOP-UP MODAL (USDT ONLY) -->
+  <div class="modal-overlay hidden" id="walletModal">
+    <div class="modal-card neu-convex wallet-card">
+      <button class="modal-close-btn" id="closeWalletModal">✕</button>
+      
+      <div class="wallet-modal-head">
+        <div class="wallet-badge neu-pressed">💳</div>
+        <div>
+          <h3>1TopupZone Wallet</h3>
+          <p>Admin-managed balance for instant automated top-ups</p>
+        </div>
+      </div>
+
+      <div class="wallet-balance-card neu-card">
+        <span class="sub">AVAILABLE BALANCE</span>
+        <div class="bal-row">
+          <span class="sign">USDT</span>
+          <span class="val" id="walletModalBalance">0.00</span>
+        </div>
+        <span class="acc-id" id="walletModalAccountLabel">Sign in to manage wallet</span>
+      </div>
+
+      <!-- Manual Recharge Box -->
+      <div class="add-funds-box neu-card" style="text-align:center;">
+        <h4>Need Wallet Balance?</h4>
+        <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:0.9rem;">Wallet balances are added manually by our Admin. Open your Wallet page to view your Account ID and recharge contacts.</p>
+        <a href="wallet.html" class="neu-btn primary-btn full-width" style="text-decoration:none; display:inline-block;">💳 Open Wallet &amp; Add Balance Info →</a>
+      </div>
+
+      <!-- Recent Transactions -->
+      <div class="wallet-tx-history">
+        <h4>Recent Wallet Activity</h4>
+        <div class="tx-list" id="walletTxList">
+          <!-- Populated by JS -->
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 4. ORDER TRACKING MODAL -->
+  <div class="modal-overlay hidden" id="orderTrackModal">
+    <div class="modal-card neu-convex track-card">
+      <button class="modal-close-btn" id="closeTrackModal">✕</button>
+      
+      <h3>Track Order Status</h3>
+      <p class="track-hint">Enter your Order ID (e.g. 1TOPUPZONE2381683MSN) to inspect live API logs and delivery status.</p>
+
+      <div class="search-track-box">
+        <div class="input-wrap neu-pressed">
+          <input type="text" id="trackOrderIdInput" placeholder="Enter Order ID (e.g. 1TOPUPZONE2381683MSN)" />
+        </div>
+        <button class="neu-btn primary-btn" id="submitTrackOrderBtn">Track</button>
+      </div>
+
+      <div class="track-result-area" id="trackResultArea">
+        <!-- Injected dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. SEARCH GAMES MODAL -->
+  <div class="modal-overlay hidden" id="searchModal">
+    <div class="modal-card neu-convex search-dialog-card">
+      <button class="modal-close-btn" id="closeSearchModal">✕</button>
+      
+      <div class="search-modal-header">
+        <div class="search-dialog-icon neu-pressed">🔍</div>
+        <div>
+          <h3>Search Games & Items</h3>
+          <p class="search-dialog-hint">Search by game title, publisher, or currency (e.g. Free Fire, PUBG, Diamonds, UC)</p>
+        </div>
+      </div>
+
+      <div class="search-modal-input-wrap neu-pressed">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="text" id="modalSearchInput" placeholder="Search games, publishers, or categories..." autocomplete="off" />
+        <button class="neu-icon-btn small-btn" id="clearSearchInputBtn" style="display:none;">✕</button>
+      </div>
+
+      <!-- Live Search Results List -->
+      <div class="search-modal-results" id="modalSearchResults">
+        <!-- Injected by JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. USER PROFILE MODAL -->
+  <div class="modal-overlay hidden" id="profileModal">
+    <div class="modal-card neu-convex profile-dialog-card">
+      <button class="modal-close-btn" id="closeProfileModal">✕</button>
+
+      <div class="profile-hero-card neu-card">
+        <div class="profile-avatar-large neu-pressed">
+          <span>👤</span>
+          <span class="online-indicator" title="Online"></span>
+        </div>
+        <div class="profile-meta">
+          <div class="name-row">
+            <h3 id="profileDisplayName">Guest Gamer</h3>
+            <span class="badge-pink" id="profileRoleBadge">Customer</span>
+          </div>
+          <span class="profile-uid">Account ID: <strong id="profileUidText">--</strong></span>
+          <span class="profile-email" id="profileEmailText">✉️ Not signed in</span>
+        </div>
+      </div>
+
+      <!-- Profile Stat Badges -->
+      <div class="profile-stats-row">
+        <div class="profile-stat-box neu-pressed">
+          <span class="pstat-val" id="profileWalletVal">0.00 USDT</span>
+          <span class="pstat-label">Wallet Balance</span>
+        </div>
+        <div class="profile-stat-box neu-pressed">
+          <span class="pstat-val" id="profileOrderCountVal">0</span>
+          <span class="pstat-label">Total Top-Ups</span>
+        </div>
+        <div class="profile-stat-box neu-pressed">
+          <span class="pstat-val pink-text">0% Fee</span>
+          <span class="pstat-label">USDT Wallet</span>
+        </div>
+      </div>
+
+      <!-- Profile Quick Actions -->
+      <div class="profile-actions-list">
+        <button class="neu-card profile-action-item" id="profileMyOrdersBtn">
+          <div class="action-left">
+            <span class="action-icon neu-pressed">📦</span>
+            <div>
+              <strong>My Orders</strong>
+              <p>Track your recent top-up transactions & invoices</p>
+            </div>
+          </div>
+          <span class="action-arrow">❯</span>
+        </button>
+
+        <button class="neu-card profile-action-item" id="profileDepositBtn">
+          <div class="action-left">
+            <span class="action-icon neu-pressed">💳</span>
+            <div>
+              <strong>Add Wallet Balance</strong>
+              <p>Request manual balance recharge from Admin</p>
+            </div>
+          </div>
+          <span class="action-arrow">❯</span>
+        </button>
+
+        <button class="neu-card profile-action-item" id="profileSecurityBtn">
+          <div class="action-left">
+            <span class="action-icon neu-pressed">🔒</span>
+            <div>
+              <strong>Account Password &amp; Security</strong>
+              <p>Update your account login password</p>
+            </div>
+          </div>
+          <span class="action-arrow">❯</span>
+        </button>
+
+        <button class="neu-card profile-action-item" id="profileSignoutBtn">
+          <div class="action-left">
+            <span class="action-icon neu-pressed">🚪</span>
+            <div>
+              <strong style="color:#DC2626;">Sign Out</strong>
+              <p>Sign out of your 1TopupZone session</p>
+            </div>
+          </div>
+          <span class="action-arrow">❯</span>
+        </button>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 7. TERMS & CONDITIONS MODAL -->
+  <div class="modal-overlay hidden" id="termsModal">
+    <div class="modal-card neu-convex legal-dialog-card">
+      <button class="modal-close-btn" id="closeTermsModal">✕</button>
+      <div class="legal-modal-head">
+        <span class="legal-icon neu-pressed">📜</span>
+        <div>
+          <h3>Terms & Conditions</h3>
+          <p class="legal-sub">Effective Date: November 2026 • 1TopupZone Services</p>
+        </div>
+      </div>
+      <div class="legal-content neu-pressed">
+        <h4>1. Platform Services</h4>
+        <p>1TopupZone provides automated in-game virtual currency, diamonds, and game credits dispatch via direct publisher APIs. All transactions are denominated and settled strictly in USDT cryptocurrency.</p>
+        <h4>2. Player ID Accuracy</h4>
+        <p>Users must provide accurate in-game Player IDs (and Zone IDs when applicable). Because top-ups are injected directly into game accounts automatically within seconds, dispatches sent to an incorrectly inputted Player ID cannot be recalled.</p>
+        <h4>3. Payments & Wallet Balance</h4>
+        <p>All orders are paid from your 1TopupZone Wallet balance. Wallet balances are added manually by platform Administrators upon offline/direct payment confirmation.</p>
+        <h4>4. Account Security</h4>
+        <p>1TopupZone never asks for your game account passwords or social logins. Only your public in-game Player ID is required for recharge fulfillment.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8. REFUND & RETURN POLICY MODAL -->
+  <div class="modal-overlay hidden" id="refundModal">
+    <div class="modal-card neu-convex legal-dialog-card">
+      <button class="modal-close-btn" id="closeRefundModal">✕</button>
+      <div class="legal-modal-head">
+        <span class="legal-icon neu-pressed">🛡️</span>
+        <div>
+          <h3>Refund & Return Policy</h3>
+          <p class="legal-sub">Clear, transparent buyer protection on 1TopupZone</p>
+        </div>
+      </div>
+      <div class="legal-content neu-pressed">
+        <h4>1. Completed Digital Dispatches</h4>
+        <p>Due to the irreversible nature of digital gaming currencies and direct publisher APIs, completed and verified in-game top-ups cannot be cancelled, returned, or refunded once delivered to the specified Player ID.</p>
+        <h4>2. System / API Failure Guarantee</h4>
+        <p>If a top-up fails due to server maintenance, API downtime, or publisher gateway rejection, your payment will automatically and immediately be credited 100% back to your 1TopupZone USDT Wallet balance.</p>
+        <h4>3. Overpayments or Erroneous Deposits</h4>
+        <p>If you mistakenly deposit surplus USDT to your platform balance, you may request a withdrawal back to your originating wallet address by contacting 24/7 support.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 9. PRIVACY POLICY MODAL -->
+  <div class="modal-overlay hidden" id="privacyModal">
+    <div class="modal-card neu-convex legal-dialog-card">
+      <button class="modal-close-btn" id="closePrivacyModal">✕</button>
+      <div class="legal-modal-head">
+        <span class="legal-icon neu-pressed">🔒</span>
+        <div>
+          <h3>Privacy Policy</h3>
+          <p class="legal-sub">How we protect your gaming credentials and data</p>
+        </div>
+      </div>
+      <div class="legal-content neu-pressed">
+        <h4>1. Data We Collect</h4>
+        <p>We only collect the minimum information required to deliver your in-game items: your public Player ID, server zone, and order history.</p>
+        <h4>2. Zero Password Policy</h4>
+        <p>We do not collect, store, or solicit your game login credentials, Facebook/Google passwords, or private encryption keys.</p>
+        <h4>3. Data Security</h4>
+        <p>All communication with our server and third-party game gateways is encrypted end-to-end with TLS 1.3 and 256-bit SSL protocols.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 10. CONTACT US MODAL -->
+  <div class="modal-overlay hidden" id="contactModal">
+    <div class="modal-card neu-convex legal-dialog-card">
+      <button class="modal-close-btn" id="closeContactModal">✕</button>
+      <div class="legal-modal-head">
+        <span class="legal-icon neu-pressed">🎧</span>
+        <div>
+          <h3>Contact 24/7 Support</h3>
+          <p class="legal-sub">Instant live assistance for all USDT top-up queries</p>
+        </div>
+      </div>
+      <div class="contact-channels-grid">
+        <div class="contact-channel-card neu-card">
+          <span class="channel-icon">✈️</span>
+          <strong>Telegram Support</strong>
+          <p>Instant answers within 2 minutes</p>
+          <span class="channel-action pink-text">@OneTopupZone</span>
+        </div>
+        <div class="contact-channel-card neu-card">
+          <span class="channel-icon">✉️</span>
+          <strong>Email Help Desk</strong>
+          <p>Official ticketing & invoice inquiries</p>
+          <span class="channel-action">support@1topupzone.com</span>
+        </div>
+        <div class="contact-channel-card neu-card">
+          <span class="channel-icon">💬</span>
+          <strong>Live Web Desk</strong>
+          <p>Automated API status & quick resolution</p>
+          <span class="channel-action green-text">🟢 Online 24/7/365</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 11. ABOUT US MODAL -->
+  <div class="modal-overlay hidden" id="aboutModal">
+    <div class="modal-card neu-convex legal-dialog-card">
+      <button class="modal-close-btn" id="closeAboutModal">✕</button>
+      <div class="legal-modal-head">
+        <span class="legal-icon neu-pressed">⚡</span>
+        <div>
+          <h3>About 1TopupZone</h3>
+          <p class="legal-sub">The next-generation automated gaming top-up destination</p>
+        </div>
+      </div>
+      <div class="legal-content neu-pressed">
+        <p><strong>1TopupZone</strong> is an ultra-fast, fully automated gaming top-up platform engineered for gamers worldwide who demand instant, secure, and frictionless digital recharges.</p>
+        <p>By settling all transactions in <strong>USDT</strong> across high-speed blockchains and integrating directly with publisher APIs, we deliver diamonds, UC, tokens, and game passes into your account within 30 seconds—with zero password sharing and zero account risk.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 12. MY QUERIES MODAL -->
+  <div class="modal-overlay hidden" id="queriesModal">
+    <div class="modal-card neu-convex legal-dialog-card">
+      <button class="modal-close-btn" id="closeQueriesModal">✕</button>
+      <div class="legal-modal-head">
+        <span class="legal-icon neu-pressed">💬</span>
+        <div>
+          <h3>My Support Queries</h3>
+          <p class="legal-sub">View recent ticket status or open a new support inquiry</p>
+        </div>
+      </div>
+      <div class="queries-box neu-pressed">
+        <p style="font-size:0.88rem; color:var(--text-muted); margin:0;">Sign in and manage all your live support tickets, deposit verifications, and replies in the Support Queries center.</p>
+      </div>
+      <div class="query-create-action" style="margin-top: 1rem;">
+        <a href="queries.html" class="neu-btn primary-btn full-width" id="newQueryBtn" style="text-align:center; display:block; text-decoration:none;">Open Support Queries &rarr;</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="common.js"></script>
+  <script src="app.js"></script>
+  <script src="animations.js"></script>
+</body>
+</html>

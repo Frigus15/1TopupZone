@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Game Top-Up | 1Topupzone</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .product-hero {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      padding: 1.35rem 1.5rem;
+      border-radius: var(--radius-md);
+      background: var(--butter-cream-surface);
+      box-shadow: var(--shadow-convex-soft);
+      border: 1px solid rgba(255, 255, 255, 0.85);
+    }
+    .product-hero-top {
+      display: flex;
+      align-items: center;
+      gap: 1.15rem;
+    }
+    .product-cover-img {
+      width: 96px;
+      height: 96px;
+      border-radius: 12px;
+      object-fit: cover;
+      flex-shrink: 0;
+      box-shadow: var(--shadow-convex-soft);
+      border: 1px solid rgba(255, 255, 255, 0.7);
+    }
+    .product-hero-top h1 {
+      font-size: 1.55rem;
+      font-weight: 900;
+      color: var(--forest-green);
+      margin: 0;
+      line-height: 1.2;
+    }
+    .product-hero-bottom {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+    .product-company-name {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      margin: 0;
+    }
+    @media (max-width: 600px) {
+      .product-hero {
+        padding: 1rem;
+        gap: 0.65rem;
+      }
+      .product-hero-top {
+        gap: 0.85rem;
+      }
+      .product-cover-img {
+        width: 68px;
+        height: 68px;
+        border-radius: 10px;
+      }
+      .product-hero-top h1 {
+        font-size: 1.2rem;
+      }
+      .product-company-name {
+        font-size: 0.82rem;
+      }
+    }
+    .pack-grid-page {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+      gap: 0.85rem;
+      margin-top: 1rem;
+    }
+    .pack-tile {
+      padding: 0.9rem;
+      border-radius: 10px;
+      background: var(--butter-cream-bg);
+      box-shadow: var(--shadow-convex-soft);
+      border: 1.5px solid rgba(20, 66, 52, 0.16);
+      cursor: pointer;
+      transition: var(--transition);
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      position: relative;
+    }
+    .pack-tile:hover {
+      transform: translateY(-2px);
+      border-color: rgba(255, 26, 117, 0.4);
+    }
+    .pack-tile.selected {
+      border-color: var(--hot-pink);
+      background: #FFFFFF;
+      box-shadow: 0 4px 14px rgba(255, 26, 117, 0.2);
+    }
+    .pack-tile-title {
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--forest-green);
+    }
+    .pack-tile-price {
+      font-size: 0.95rem;
+      font-weight: 900;
+      color: var(--hot-pink);
+    }
+    .pack-tag-badge {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      font-size: 0.6rem;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: var(--radius-pill);
+      background: var(--forest-green);
+      color: #FFFFFF;
+    }
+    .sticky-payment-dock {
+      position: sticky;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 95;
+      margin-top: 0.75rem;
+      padding: 1rem 1.25rem;
+      border-radius: 16px 16px 0 0;
+      background: rgba(250, 244, 232, 0.97);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(20, 66, 52, 0.14);
+      border-bottom: none;
+      box-shadow: 0 -10px 30px rgba(20, 66, 52, 0.12);
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .sticky-wallet-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.65rem 0.9rem;
+      border-radius: 10px;
+      background: var(--butter-cream-surface);
+      border: 1.5px solid rgba(20, 66, 52, 0.14);
+    }
+    .sticky-wallet-left {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    .sticky-action-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.85rem;
+    }
+    .sticky-summary-panel {
+      display: none;
+      flex-direction: column;
+      gap: 0.65rem;
+      padding-top: 0.25rem;
+      animation: softScaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .sticky-summary-panel.open {
+      display: flex;
+    }
+    .summary-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.85rem;
+    }
+    .summary-btns {
+      display: flex;
+      gap: 0.65rem;
+      margin-top: 0.25rem;
+    }
+    @media (max-width: 600px) {
+      .sticky-payment-dock {
+        margin: 0 -1.25rem;
+        padding: 0.9rem 1rem 1.05rem 1rem;
+        border-radius: 16px 16px 0 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header-container">
+    <div class="site-navbar">
+      <div class="nav-left">
+        <button class="mobile-hamburger-btn" id="mobileMenuToggle" aria-label="Open menu">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+        <a href="index.html" class="brand-link">
+          <div class="brand-logo-badge neu-convex"><span class="brand-gaming-icon">⚡</span></div>
+          <span class="brand-title">1Topup<span class="pink-text">zone</span></span>
+        </a>
+      </div>
+      <nav class="nav-middle">
+        <a href="index.html" class="nav-tab-link"><span class="nav-link-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="nav-tab-link active"><span class="nav-link-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="nav-tab-link"><span class="nav-link-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="nav-tab-link"><span class="nav-link-icon">📊</span><span>Dashboard</span></a>
+      </nav>
+      <div class="nav-right">
+        <div class="header-balance-pill neu-convex" id="headerWalletPill" title="Open Wallet">
+          <span class="wallet-icon">💳</span>
+          <span class="wallet-amt" id="headerBalance">0.00 USDT</span>
+          <span class="wallet-add-icon">+</span>
+        </div>
+        <a href="dashboard.html" class="nav-profile-btn neu-convex" style="text-decoration:none;">
+          <div class="profile-avatar-mini neu-pressed"><span>👤</span></div>
+          <span class="profile-label">Sign In</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer-overlay hidden" id="mobileDrawer">
+    <div class="mobile-drawer-content neu-convex">
+      <div class="drawer-header borderless-drawer-header">
+        <span class="drawer-huge-brand">1topup<span class="pink-text">zone</span></span>
+        <button class="modal-close-btn small-close borderless-close" id="closeMobileDrawer" aria-label="Close menu">✕</button>
+      </div>
+      <nav class="drawer-nav-list clean-drawer-nav">
+        <a href="index.html" class="drawer-nav-item"><span class="nav-item-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="drawer-nav-item active"><span class="nav-item-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="drawer-nav-item"><span class="nav-item-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="drawer-nav-item"><span class="nav-item-icon">📊</span><span>Dashboard</span></a>
+        <a href="wallet.html" class="drawer-nav-item"><span class="nav-item-icon">💳</span><span>Wallet</span></a>
+        <a href="queries.html" class="drawer-nav-item"><span class="nav-item-icon">💬</span><span>My Queries</span></a>
+        <a href="track-order.html" class="drawer-nav-item"><span class="nav-item-icon">🔍</span><span>Track Order</span></a>
+        <a href="contact.html" class="drawer-nav-item"><span class="nav-item-icon">🎧</span><span>Contact Us</span></a>
+        <a href="about.html" class="drawer-nav-item"><span class="nav-item-icon">ℹ️</span><span>About Us</span></a>
+        <button class="drawer-nav-item signout-nav-item" id="drawerNavSignout"><span class="nav-item-icon">🚪</span><span>Sign Out</span></button>
+      </nav>
+    </div>
+  </div>
+
+  <main class="subpage-shell">
+    <div class="product-hero" id="productHero">
+      <div class="product-hero-top">
+        <img id="gameImg" src="" alt="Game Cover" class="product-cover-img" />
+        <h1 id="gameTitle">Loading Game...</h1>
+      </div>
+      <div class="product-hero-bottom">
+        <p id="gamePublisher" class="product-company-name">Official Publisher</p>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <span class="card-instant-tag" style="position:static;">⚡ Automated Injection &lt; 30s</span>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:1.25rem;">
+      <div class="page-card">
+        <h2 id="credStepTitle">1. Enter Account Credentials</h2>
+        <div id="voucherNoticeBox" style="display:none; padding:0.9rem 1rem; border-radius:12px; background:rgba(5,150,105,0.08); border:1.5px solid rgba(5,150,105,0.22); color:var(--forest-green); font-size:0.86rem; font-weight:600; line-height:1.5;">
+          🎟️ <strong>Instant Digital Voucher / PIN:</strong> No Player ID or account password needed. Select a package below and confirm your order to receive your digital PIN instantly.
+        </div>
+        <div id="fieldNotesBox" style="display:none; margin-bottom:0.75rem; padding:0.65rem 0.9rem; border-radius:10px; background:rgba(20,66,52,0.05); border:1px solid rgba(20,66,52,0.14); color:var(--text-muted); font-size:0.78rem; font-weight:600;"></div>
+        <div class="subpage-form" id="credentialsFieldsWrap">
+          <div id="playerIdGroup">
+            <label for="prodPlayerId" id="prodPlayerIdLabel">Player ID / User ID</label>
+            <input type="text" id="prodPlayerId" class="subpage-input" placeholder="Enter your in-game Player ID" required />
+          </div>
+          <div id="zoneGroup" style="display:none;">
+            <label for="prodZoneId" id="prodZoneLabel">Zone ID / Server ID</label>
+            <input type="text" id="prodZoneId" class="subpage-input" placeholder="e.g. 2049" />
+            <select id="prodZoneSelect" class="subpage-select" style="display:none;"></select>
+          </div>
+          <div id="charnameGroup" style="display:none;">
+            <label for="prodCharname" id="prodCharnameLabel">Character Name / Extra ID</label>
+            <input type="text" id="prodCharname" class="subpage-input" placeholder="Enter required details" />
+          </div>
+          <div style="display:flex; gap:0.6rem; flex-wrap:wrap; align-items:center;" id="verifyBtnRow">
+            <button type="button" class="neu-btn" id="verifyBtn" style="padding:0.55rem 1rem; font-size:0.8rem; background:var(--forest-green); color:#fff;">
+              ⚡ Verify Ingame Name
+            </button>
+          </div>
+          <div id="verifyStatus" style="font-size:0.82rem; font-weight:700; display:none;"></div>
+        </div>
+      </div>
+
+      <div class="page-card">
+        <h2>2. Select Recharge Package</h2>
+        <p style="font-size:0.82rem; color:var(--text-muted); margin:0;">Direct in-game injection guaranteed at lowest USDT rates.</p>
+        <div class="pack-grid-page" id="packGrid"></div>
+      </div>
+    </div>
+
+    <!-- STICKY PAYMENT METHOD & ORDER SUMMARY DOCK (Wallet Only) -->
+    <div class="sticky-payment-dock" id="stickyPaymentDock">
+      <!-- Stage 1: Wallet Payment Method + Confirm Order trigger -->
+      <div id="stickyPaymentStage">
+        <div class="sticky-wallet-row">
+          <div class="sticky-wallet-left">
+            <span style="font-size:1.25rem;">💳</span>
+            <div>
+              <strong style="font-size:0.86rem; color:var(--forest-green); display:block;">1Topupzone Wallet</strong>
+              <span style="font-size:0.74rem; color:var(--text-muted);">Balance: <strong id="summaryWalletBal" style="color:var(--forest-green);">0.00 USDT</strong></span>
+            </div>
+          </div>
+          <a href="wallet.html" style="font-size:0.72rem; font-weight:800; color:#059669; background:rgba(16,185,129,0.12); padding:4px 10px; border-radius:999px; text-decoration:none;">+ Add Balance</a>
+        </div>
+
+        <div class="sticky-action-row" style="margin-top:0.7rem;">
+          <div>
+            <div style="font-size:0.72rem; color:var(--text-muted);" id="stickyHintText">Verify IGN &amp; select a package</div>
+            <div id="stickyTotalPreview" style="font-size:1.25rem; font-weight:900; color:var(--forest-green);">0.00 USDT</div>
+          </div>
+          <button type="button" class="neu-btn pink-btn" id="reviewOrderBtn" style="padding:0.75rem 1.4rem; font-size:0.9rem;" disabled>
+            Confirm Order
+          </button>
+        </div>
+      </div>
+
+      <!-- Stage 2: Order Summary + Coupon Code + Final Confirm Order -->
+      <div class="sticky-summary-panel" id="stickySummaryStage">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <h3 style="margin:0; font-size:1rem; font-weight:800; color:var(--forest-green);">📋 Order Summary</h3>
+          <span style="font-size:0.72rem; font-weight:700; color:var(--hot-pink);">Wallet Payment</span>
+        </div>
+
+        <!-- Promo Coupon Input Row -->
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+          <input type="text" id="couponCodeInput" class="subpage-input" placeholder="🎟️ Promo / Coupon Code (optional)" style="flex:1; padding:0.55rem 0.75rem; font-size:0.82rem; text-transform:uppercase;" />
+          <button type="button" id="applyCouponBtn" class="neu-btn" style="padding:0.55rem 0.9rem; font-size:0.8rem; font-weight:700;">Apply</button>
+        </div>
+        <div id="couponStatusMsg" style="font-size:0.75rem; font-weight:700; display:none;"></div>
+
+        <div style="display:flex; flex-direction:column; gap:0.45rem; padding:0.75rem; border-radius:10px; background:var(--butter-cream-surface); border:1px solid rgba(20,66,52,0.1);">
+          <div class="summary-row">
+            <span style="color:var(--text-muted);">Game &amp; Package:</span>
+            <strong id="summaryPackTitle" style="color:var(--forest-green);">-</strong>
+          </div>
+          <div class="summary-row">
+            <span style="color:var(--text-muted);">Player ID &amp; IGN:</span>
+            <strong id="summaryPlayerId" style="color:var(--forest-green);">-</strong>
+          </div>
+          <div class="summary-row">
+            <span style="color:var(--text-muted);">Payment Method:</span>
+            <strong>1Topupzone USDT Wallet</strong>
+          </div>
+          <div class="summary-row" id="couponDiscountRow" style="display:none;">
+            <span style="color:var(--text-muted);">Promo Discount:</span>
+            <strong id="couponDiscountVal" class="green-text">-0.00 USDT</strong>
+          </div>
+          <div class="summary-row">
+            <span style="color:var(--text-muted);">Gateway Fee:</span>
+            <strong class="green-text">0.00 USDT</strong>
+          </div>
+          <hr style="border:0; border-top:1px dashed var(--butter-cream-border); margin:0.2rem 0;" />
+          <div class="summary-row" style="align-items:baseline;">
+            <span style="font-weight:700; color:var(--forest-green);">Total Payable:</span>
+            <strong id="summaryTotal" style="font-size:1.2rem; font-weight:900; color:var(--hot-pink);">0.00 USDT</strong>
+          </div>
+        </div>
+
+        <div class="summary-btns">
+          <button type="button" class="neu-btn" id="editOrderBtn" style="padding:0.75rem 1rem; font-size:0.85rem; flex:0 0 auto;">
+            ← Edit
+          </button>
+          <button type="button" class="neu-btn pink-btn" id="payNowBtn" style="padding:0.75rem 1.25rem; font-size:0.92rem; flex:1;">
+            ⚡ Confirm Order
+          </button>
+        </div>
+      </div>
+
+      <div id="receiptResult" style="display:none;"></div>
+    </div>
+
+    <footer class="clean-site-footer">
+      <div class="footer-legal-links">
+        <a href="terms.html" class="footer-link-btn" style="text-decoration:none;">Terms & Conditions</a>
+        <span class="footer-sep">•</span>
+        <a href="refund-policy.html" class="footer-link-btn" style="text-decoration:none;">Refund & Return Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="privacy-policy.html" class="footer-link-btn" style="text-decoration:none;">Privacy Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="contact.html" class="footer-link-btn" style="text-decoration:none;">Contact Us</a>
+      </div>
+      <p class="footer-copyright">© 2026 1Topupzone. All payments processed in USDT. Instant Gaming Recharge Platform.</p>
+    </footer>
+  </main>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="common.js"></script>
+  <script>
+    let currentGame = null;
+    let selectedPackage = null;
+    let verifiedIgn = null;
+    let appliedCoupon = null;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const gameId = urlParams.get('id') || urlParams.get('game') || '';
+
+    async function refreshProductWallet() {
+      try {
+        const wRes = await fetch('/api/wallet');
+        if (wRes.status === 401) {
+          document.getElementById('summaryWalletBal').textContent = 'Sign in required';
+          return;
+        }
+        const wData = await wRes.json();
+        if (wData.success && wData.wallet) {
+          document.getElementById('summaryWalletBal').textContent = `${Number(wData.wallet.balance).toFixed(2)} USDT`;
+        }
+      } catch (e) {}
+    }
+    window.onCustomerAuthChanged = () => refreshProductWallet();
+
+    function getZoneFieldConfig() {
+      const schema = (currentGame && Array.isArray(currentGame.inputSchema)) ? currentGame.inputSchema : [];
+      return schema.find(f => f.key === 'serverid') || null;
+    }
+
+    function getCharFieldConfig() {
+      const schema = (currentGame && Array.isArray(currentGame.inputSchema)) ? currentGame.inputSchema : [];
+      return schema.find(f => f.key === 'charname') || null;
+    }
+
+    function getUserFieldConfig() {
+      const schema = (currentGame && Array.isArray(currentGame.inputSchema)) ? currentGame.inputSchema : [];
+      return schema.find(f => f.key === 'userid') || null;
+    }
+
+    function getSelectedZoneValue() {
+      const zSel = document.getElementById('prodZoneSelect');
+      const zInp = document.getElementById('prodZoneId');
+      if (zSel && zSel.style.display !== 'none') return String(zSel.value || '').trim();
+      return zInp ? zInp.value.trim() : '';
+    }
+
+    function applyGameInputRequirements() {
+      const isVoucher = Boolean(currentGame && currentGame.isVoucher);
+      const schema = (currentGame && Array.isArray(currentGame.inputSchema)) ? currentGame.inputSchema : [];
+      const userField = getUserFieldConfig();
+      const serverField = getZoneFieldConfig();
+      const charField = getCharFieldConfig();
+      const needsZone = !isVoucher && Boolean(serverField ? serverField.required !== false : (currentGame && currentGame.requiresZone));
+      const needsChar = !isVoucher && Boolean(charField ? charField.required !== false : (currentGame && currentGame.requiresCharname));
+
+      const notesBox = document.getElementById('fieldNotesBox');
+      if (notesBox) {
+        if (currentGame && currentGame.fieldNotes) {
+          notesBox.style.display = 'block';
+          notesBox.textContent = `ℹ️ ${currentGame.fieldNotes}`;
+        } else {
+          notesBox.style.display = 'none';
+        }
+      }
+
+      const voucherBox = document.getElementById('voucherNoticeBox');
+      const credWrap = document.getElementById('credentialsFieldsWrap');
+      const stepTitle = document.getElementById('credStepTitle');
+      if (isVoucher) {
+        if (stepTitle) stepTitle.textContent = '1. Instant Digital Voucher Delivery';
+        if (voucherBox) voucherBox.style.display = 'block';
+        if (credWrap) credWrap.style.display = 'none';
+        verifiedIgn = 'Digital Voucher';
+        updateSummary();
+        return;
+      }
+
+      if (stepTitle) stepTitle.textContent = '1. Enter Account Credentials';
+      if (voucherBox) voucherBox.style.display = 'none';
+      if (credWrap) credWrap.style.display = 'flex';
+
+      const pidLabel = document.getElementById('prodPlayerIdLabel');
+      const pidInput = document.getElementById('prodPlayerId');
+      if (userField) {
+        if (pidLabel) pidLabel.textContent = userField.label || 'User ID';
+        if (pidInput) {
+          pidInput.type = userField.type === 'email' ? 'email' : userField.type === 'password' ? 'password' : 'text';
+          pidInput.placeholder = `Enter ${userField.label || 'Player ID'}`;
+        }
+      }
+
+      const zGroup = document.getElementById('zoneGroup');
+      const zLabel = document.getElementById('prodZoneLabel');
+      const zInp = document.getElementById('prodZoneId');
+      const zSel = document.getElementById('prodZoneSelect');
+
+      if (needsZone || (serverField && serverField.key)) {
+        zGroup.style.display = 'block';
+        const lbl = (serverField && serverField.label) ? serverField.label : 'Zone ID / Server ID';
+        if (zLabel) zLabel.textContent = lbl;
+
+        const opts = serverField && Array.isArray(serverField.options) ? serverField.options : [];
+        if (opts.length > 0 && zSel) {
+          zInp.style.display = 'none';
+          zSel.style.display = 'block';
+          zSel.innerHTML = `<option value="">Select ${window.escapeHtml(lbl)}...</option>` + opts.map(o => {
+            const val = typeof o === 'object' ? (o.value ?? o.id ?? '') : o;
+            const text = typeof o === 'object' ? (o.label ?? val) : o;
+            return `<option value="${window.escapeHtml(val)}">${window.escapeHtml(text)}</option>`;
+          }).join('');
+        } else {
+          zSel.style.display = 'none';
+          zInp.style.display = 'block';
+          if (serverField && serverField.type === 'password') {
+            zInp.type = 'password';
+            zInp.placeholder = `Enter ${lbl}`;
+          } else {
+            zInp.type = 'text';
+            zInp.placeholder = 'e.g. 2049';
+          }
+        }
+      } else {
+        zGroup.style.display = 'none';
+      }
+
+      const cGroup = document.getElementById('charnameGroup');
+      const cLabel = document.getElementById('prodCharnameLabel');
+      const cInput = document.getElementById('prodCharname');
+      if (needsChar && cGroup) {
+        cGroup.style.display = 'block';
+        const cLbl = (charField && charField.label) ? charField.label : 'Character Name';
+        if (cLabel) cLabel.textContent = cLbl;
+        if (cInput) cInput.placeholder = `Enter ${cLbl}`;
+      } else if (cGroup) {
+        cGroup.style.display = 'none';
+      }
+
+      // Login-mode accounts (e.g. email+password) skip IGN checkid
+      const isLoginMode = Boolean(schema.some(f => f.secret || f.type === 'password'));
+      const vRow = document.getElementById('verifyBtnRow');
+      if (vRow) vRow.style.display = isLoginMode ? 'none' : 'flex';
+      if (isLoginMode) verifiedIgn = 'Direct Account Login';
+    }
+
+    async function initProductPage() {
+      const [gamesRes] = await Promise.all([
+        fetch('/api/games'),
+        refreshProductWallet()
+      ]);
+      const data = await gamesRes.json();
+      if (!data.success || !data.games || data.games.length === 0) {
+        document.getElementById('gameTitle').textContent = 'No Active Products';
+        document.getElementById('gamePublisher').textContent = 'Please check back shortly';
+        document.getElementById('packGrid').innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2rem; color:var(--text-muted);">No active products are currently published in the store catalog.</div>';
+        return;
+      }
+      currentGame = (gameId ? data.games.find(g => g.id === gameId) : null) || data.games[0];
+      if (!currentGame) return;
+
+      document.title = `${currentGame.name} Top-Up | 1Topupzone`;
+      document.getElementById('gameImg').src = currentGame.image;
+      document.getElementById('gameTitle').textContent = currentGame.name;
+      document.getElementById('gamePublisher').textContent = currentGame.publisher;
+
+      applyGameInputRequirements();
+
+      const grid = document.getElementById('packGrid');
+      grid.innerHTML = (currentGame.packages || []).map((p, idx) => `
+        <div class="pack-tile" data-pid="${window.escapeHtml(p.id)}" style="animation-delay: ${Math.min(idx * 45, 400)}ms;">
+          ${p.discount ? `<span class="pack-tag-badge">${window.escapeHtml(p.discount)}</span>` : ''}
+          <span class="pack-tile-title">${window.escapeHtml(p.name)}</span>
+          <span class="pack-tile-price">${Number(p.price).toFixed(2)} USDT</span>
+        </div>
+      `).join('');
+
+      grid.querySelectorAll('.pack-tile').forEach(tile => {
+        tile.addEventListener('click', () => {
+          grid.querySelectorAll('.pack-tile').forEach(t => t.classList.remove('selected'));
+          tile.classList.add('selected');
+          selectedPackage = currentGame.packages.find(p => p.id === tile.dataset.pid);
+          appliedCoupon = null;
+          document.getElementById('couponDiscountRow').style.display = 'none';
+          document.getElementById('couponStatusMsg').style.display = 'none';
+          updateSummary();
+        });
+      });
+    }
+
+    const reviewOrderBtn = document.getElementById('reviewOrderBtn');
+    const editOrderBtn = document.getElementById('editOrderBtn');
+    const stickyPaymentStage = document.getElementById('stickyPaymentStage');
+    const stickySummaryStage = document.getElementById('stickySummaryStage');
+    const stickyHintText = document.getElementById('stickyHintText');
+    const stickyTotalPreview = document.getElementById('stickyTotalPreview');
+
+    function updateSummary() {
+      const isVoucher = Boolean(currentGame && currentGame.isVoucher);
+      const pid = document.getElementById('prodPlayerId').value.trim();
+      const basePrice = selectedPackage ? Number(selectedPackage.price) : 0;
+      const finalPrice = (appliedCoupon && selectedPackage) ? Number(appliedCoupon.finalAmount) : basePrice;
+      const priceText = selectedPackage ? `${finalPrice.toFixed(2)} USDT` : '0.00 USDT';
+      stickyTotalPreview.textContent = `${basePrice.toFixed(2)} USDT`;
+      document.getElementById('summaryTotal').textContent = priceText;
+      document.getElementById('summaryPackTitle').textContent = selectedPackage ? `${currentGame.name} • ${selectedPackage.name}` : '-';
+      document.getElementById('summaryPlayerId').textContent = isVoucher
+        ? 'Instant Digital PIN Delivery'
+        : (pid ? `${pid} (${verifiedIgn || 'Unverified'})` : '-');
+
+      const ready = isVoucher
+        ? Boolean(selectedPackage && !window.isMaintenanceMode)
+        : Boolean(pid && verifiedIgn && selectedPackage && !window.isMaintenanceMode);
+      reviewOrderBtn.disabled = !ready;
+
+      if (window.isMaintenanceMode) {
+        stickyHintText.textContent = 'Maintenance mode active';
+      } else if (!isVoucher && (!pid || !verifiedIgn)) {
+        stickyHintText.textContent = 'Step 1: Verify ingame name first';
+      } else if (!selectedPackage) {
+        stickyHintText.textContent = isVoucher ? 'Select a voucher package' : 'Step 2: Select a package';
+      } else {
+        stickyHintText.textContent = isVoucher ? `${selectedPackage.name} • Instant PIN` : `${selectedPackage.name} • ${verifiedIgn}`;
+      }
+    }
+
+    // Apply Promo Coupon
+    document.getElementById('applyCouponBtn').addEventListener('click', async () => {
+      if (!selectedPackage) return window.showToast('Select a package first', 'error');
+      const code = document.getElementById('couponCodeInput').value.trim().toUpperCase();
+      const msgEl = document.getElementById('couponStatusMsg');
+      if (!code) return;
+      try {
+        const res = await fetch('/api/coupons/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, amount: Number(selectedPackage.price) })
+        });
+        const data = await res.json();
+        msgEl.style.display = 'block';
+        if (data.success && data.valid) {
+          appliedCoupon = data;
+          msgEl.style.color = '#059669';
+          msgEl.textContent = `✓ Coupon ${data.code} applied (-${Number(data.discountAmount).toFixed(2)} USDT)`;
+          document.getElementById('couponDiscountRow').style.display = 'flex';
+          document.getElementById('couponDiscountVal').textContent = `-${Number(data.discountAmount).toFixed(2)} USDT`;
+          updateSummary();
+        } else {
+          appliedCoupon = null;
+          msgEl.style.color = '#dc2626';
+          msgEl.textContent = `✕ ${data.error || 'Invalid coupon code'}`;
+          document.getElementById('couponDiscountRow').style.display = 'none';
+          updateSummary();
+        }
+      } catch (e) {
+        window.showToast('Failed to validate coupon', 'error');
+      }
+    });
+
+    function setVerifiedState(ign, region = 'Global Server') {
+      verifiedIgn = ign;
+      const status = document.getElementById('verifyStatus');
+      const vBtn = document.getElementById('verifyBtn');
+      status.style.display = 'block';
+      status.style.color = '#059669';
+      status.textContent = `🟢 Verified Ingame Name: ${ign} (${region})`;
+      if (vBtn) vBtn.textContent = `✓ Verified: ${ign}`;
+      updateSummary();
+    }
+
+    function resetVerification() {
+      verifiedIgn = null;
+      const status = document.getElementById('verifyStatus');
+      const vBtn = document.getElementById('verifyBtn');
+      if (status) status.style.display = 'none';
+      if (vBtn) vBtn.textContent = '⚡ Verify Ingame Name';
+      stickySummaryStage.classList.remove('open');
+      stickyPaymentStage.style.display = 'block';
+      updateSummary();
+    }
+
+    document.getElementById('prodPlayerId').addEventListener('input', resetVerification);
+    const prodZoneInput = document.getElementById('prodZoneId');
+    if (prodZoneInput) prodZoneInput.addEventListener('input', resetVerification);
+    const prodZoneSelectEl = document.getElementById('prodZoneSelect');
+    if (prodZoneSelectEl) prodZoneSelectEl.addEventListener('change', resetVerification);
+
+    document.getElementById('verifyBtn').addEventListener('click', async () => {
+      const pid = document.getElementById('prodPlayerId').value.trim();
+      const zid = getSelectedZoneValue();
+      const charVal = document.getElementById('prodCharname') ? document.getElementById('prodCharname').value.trim() : '';
+      const serverField = getZoneFieldConfig();
+      const charField = getCharFieldConfig();
+      const status = document.getElementById('verifyStatus');
+      const vBtn = document.getElementById('verifyBtn');
+      if (!pid || pid.length < 3) {
+        window.showToast('Please enter a valid User ID / Player ID', 'error');
+        return;
+      }
+      if (currentGame && currentGame.requiresZone && !zid) {
+        const lbl = serverField ? serverField.label : 'Zone / Server ID';
+        window.showToast(`Please enter or select ${lbl}`, 'error');
+        return;
+      }
+      if (currentGame && currentGame.requiresCharname && !charVal) {
+        const lbl = charField ? charField.label : 'Character Name';
+        window.showToast(`Please enter ${lbl}`, 'error');
+        return;
+      }
+      status.style.display = 'block';
+      status.style.color = 'var(--text-muted)';
+      status.textContent = 'Checking Ingame Name...';
+      if (vBtn) {
+        vBtn.disabled = true;
+        vBtn.textContent = '⏳ Verifying...';
+      }
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      try {
+        const res = await fetch('/api/verify-id', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({ gameId: currentGame.id, playerId: pid, zoneId: zid, charname: charVal || undefined })
+        });
+        const data = await res.json();
+        const player = data.player || data.data;
+        if (data.success && player && player.ign) {
+          setVerifiedState(player.ign, player.region);
+          window.showToast(`Verified: ${player.ign}`, 'pink');
+        } else {
+          verifiedIgn = null;
+          status.style.display = 'block';
+          status.style.color = '#dc2626';
+          const errMsg = data.error || 'Player ID / User ID not found on official server. Please check your details.';
+          status.textContent = `❌ ${errMsg}`;
+          if (vBtn) vBtn.textContent = '⚡ Verify Ingame Name';
+          updateSummary();
+          window.showToast(errMsg, 'error');
+        }
+      } catch (e) {
+        verifiedIgn = null;
+        status.style.display = 'block';
+        status.style.color = '#dc2626';
+        const isTimeout = e && e.name === 'AbortError';
+        const msg = isTimeout ? 'Verification timed out on game server. Please try again.' : 'Verification gateway error. Please verify your ID and try again.';
+        status.textContent = `❌ ${msg}`;
+        if (vBtn) vBtn.textContent = '⚡ Verify Ingame Name';
+        updateSummary();
+        window.showToast(isTimeout ? 'Verification timed out — please retry.' : 'Verification failed. Please try again.', 'error');
+      } finally {
+        clearTimeout(timeoutId);
+        if (vBtn) vBtn.disabled = false;
+      }
+    });
+
+    // Step 3: Tap Confirm Order -> Show Order Summary inside the sticky div
+    reviewOrderBtn.addEventListener('click', () => {
+      updateSummary();
+      stickyPaymentStage.style.display = 'none';
+      stickySummaryStage.classList.add('open');
+    });
+
+    editOrderBtn.addEventListener('click', () => {
+      stickySummaryStage.classList.remove('open');
+      stickyPaymentStage.style.display = 'block';
+    });
+
+    // Step 4: Final Confirm Order -> Pay via 1Topupzone USDT Wallet only
+    document.getElementById('payNowBtn').addEventListener('click', async () => {
+      if (window.isMaintenanceMode) {
+        return window.showToast('Checkout is paused during scheduled maintenance.', 'error');
+      }
+      if (!window.currentCustomer) {
+        window.showToast('Please sign in to complete your wallet payment.', 'error');
+        window.openCustomerAuthModal('login');
+        return;
+      }
+
+      const pid = document.getElementById('prodPlayerId').value.trim();
+      const zid = getSelectedZoneValue();
+      const charVal = document.getElementById('prodCharname') ? document.getElementById('prodCharname').value.trim() : '';
+      const btn = document.getElementById('payNowBtn');
+      btn.disabled = true;
+      btn.textContent = '⚡ Processing Wallet Payment...';
+
+      try {
+        const res = await fetch('/api/orders/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            gameId: currentGame.id,
+            packageId: selectedPackage.id,
+            playerId: pid,
+            zoneId: zid,
+            charname: charVal || undefined,
+            ign: verifiedIgn,
+            couponCode: appliedCoupon ? appliedCoupon.code : undefined,
+            paymentMethod: '1Topupzone USDT Wallet'
+          })
+        });
+        if (res.status === 401) {
+          window.openCustomerAuthModal('login');
+          btn.disabled = false;
+          btn.textContent = '⚡ Confirm Order';
+          return;
+        }
+        const data = await res.json();
+        if (data.success && data.order) {
+          window.showToast(data.message || 'Order Submitted Successfully!', 'pink');
+          if (data.walletBalance !== undefined) {
+            const fmt = `${Number(data.walletBalance).toFixed(2)} USDT`;
+            document.getElementById('summaryWalletBal').textContent = fmt;
+            const hdrBal = document.getElementById('headerBalance');
+            if (hdrBal) hdrBal.textContent = fmt;
+          }
+          stickySummaryStage.classList.remove('open');
+          const out = document.getElementById('receiptResult');
+          out.style.display = 'block';
+          const o = data.order;
+          const esc = window.escapeHtml;
+          out.innerHTML = `
+            <div class="receipt-box neu-pressed" style="padding:1rem; border-radius:10px;">
+              <div class="receipt-row"><span>Order:</span><strong class="pink-text">${esc(o.orderId)}</strong></div>
+              ${o.reference ? `<div class="receipt-row"><span>Reference:</span><span style="font-family:monospace; font-size:0.85rem;">${esc(o.reference)}</span></div>` : ''}
+              <div class="receipt-row"><span>IGN:</span><strong>${esc(o.ign)}</strong></div>
+              <div class="receipt-row"><span>Paid:</span><strong>${Number(o.amount).toFixed(2)} USDT</strong></div>
+              ${o.voucher ? `<div class="receipt-row"><span>Voucher PIN:</span><strong class="pink-text" style="font-family:monospace;">${esc(o.voucher)}</strong></div>` : ''}
+              ${o.sn ? `<div class="receipt-row"><span>Serial No:</span><span style="font-family:monospace;">${esc(o.sn)}</span></div>` : ''}
+              <div class="receipt-row"><span>Status:</span><span class="green-text">🟢 ${esc(o.status)} (${esc(o.apiLatency)})</span></div>
+              <a href="track-order.html?orderId=${encodeURIComponent(o.orderId)}" style="color:var(--forest-green); font-weight:700; text-decoration:none; display:block; margin-top:0.5rem; text-align:center;">Track Delivery Status →</a>
+            </div>`;
+        } else {
+          window.showToast(
+            (data.error && data.error.toLowerCase().includes('insufficient'))
+              ? `${data.error} Visit Wallet or contact Admin to add balance.`
+              : (data.error || 'Recharge failed'),
+            'error'
+          );
+          if (data.walletBalance !== undefined) {
+            const fmt = `${Number(data.walletBalance).toFixed(2)} USDT`;
+            document.getElementById('summaryWalletBal').textContent = fmt;
+            const hdrBal = document.getElementById('headerBalance');
+            if (hdrBal) hdrBal.textContent = fmt;
+          }
+          btn.disabled = false;
+          btn.textContent = '⚡ Confirm Order';
+        }
+      } catch (err) {
+        window.showToast('API dispatch error', 'error');
+        btn.disabled = false;
+        btn.textContent = '⚡ Confirm Order';
+      }
+    });
+
+    initProductPage();
+  </script>
+</body>
+</html>

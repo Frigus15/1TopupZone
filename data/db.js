@@ -1,0 +1,2650 @@
+const mongoose = require('mongoose');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+function hashSecret(secret, existingSalt = null) {
+  const salt = existingSalt || crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(secret), salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifySecret(plain, hash, salt) {
+  if (!plain || !hash || !salt) return false;
+  try {
+    const derived = crypto.scryptSync(String(plain), salt, 64).toString('hex');
+    const a = Buffer.from(derived, 'hex');
+    const b = Buffer.from(String(hash), 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (e) {
+    return false;
+  }
+}
+
+// Load environment variables from .env if present
+const envPath = path.join(__dirname, '../.env');
+if (fs.existsSync(envPath)) {
+  const envContent = fs.readFileSync(envPath, 'utf8');
+  envContent.split('\n').forEach(line => {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('#')) {
+      const idx = trimmed.indexOf('=');
+      if (idx > -1) {
+        const key = trimmed.substring(0, idx).trim();
+        const val = trimmed.substring(idx + 1).trim();
+        if (!process.env[key]) {
+          process.env[key] = val.replace(/^["']|["']$/g, '');
+        }
+      }
+    }
+  });
+}
+
+const DB_FILE_PATH = path.join(__dirname, 'db.json');
+const TEMP_FILE_PATH = path.join(__dirname, 'db.tmp');
+
+// ==================== MONGOOSE SCHEMAS ====================
+const UserSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  username: { type: String, required: true },
+  email: { type: String, index: true },
+  passwordHash: { type: String, default: null },
+  passwordSalt: { type: String, default: null },
+  walletBalance: { type: Number, default: 0.00 },
+  currency: { type: String, default: 'USDT' },
+  status: { type: String, default: 'Active', index: true },
+  role: { type: String, default: 'Customer' },
+  notes: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const OrderSchema = new mongoose.Schema({
+  orderId: { type: String, unique: true, index: true, required: true },
+  reference: { type: String, unique: true, index: true, required: true },
+  topixOrderId: { type: String, index: true },
+  userId: { type: String, default: null },
+  gameId: { type: String, required: true },
+  gameName: { type: String, required: true },
+  packageTitle: { type: String, required: true },
+  amount: { type: Number, required: true },
+  currency: { type: String, default: 'USDT' },
+  playerId: { type: String, required: true },
+  zoneId: { type: String },
+  ign: { type: String },
+  paymentMethod: { type: String, default: '1Topupzone USDT Wallet' },
+  status: { type: String, default: 'Processing', index: true },
+  topixStatus: { type: String, default: 'pending' },
+  voucher: { type: String },
+  sn: { type: String },
+  apiLatency: { type: String, default: '0.9s' },
+  txHash: { type: String },
+  refunded: { type: Boolean, default: false },
+  deliverySteps: [{
+    step: String,
+    status: { type: String, default: 'done' },
+    timestamp: String
+  }],
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const TransactionSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  userId: { type: String, default: null, index: true },
+  type: { type: String, enum: ['Credit', 'Debit'], required: true },
+  title: { type: String, required: true },
+  amount: { type: Number, required: true },
+  currency: { type: String, default: 'USDT' },
+  status: { type: String, default: 'Completed' },
+  createdAt: { type: Date, default: Date.now }
+});
+
+const AdminSessionSchema = new mongoose.Schema({
+  token: { type: String, unique: true, index: true, required: true },
+  username: { type: String, default: 'admin' },
+  email: { type: String, default: '' },
+  role: { type: String, default: 'superadmin' },
+  createdAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true }
+});
+
+const TopixLogSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  type: { type: String, required: true },
+  payload: { type: mongoose.Schema.Types.Mixed },
+  result: { type: mongoose.Schema.Types.Mixed },
+  createdAt: { type: Date, default: Date.now }
+});
+
+const AuditLogSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  action: { type: String, required: true },
+  category: { type: String, default: 'General', index: true },
+  actor: { type: String, default: 'Admin' },
+  details: { type: String, required: true },
+  metadata: { type: mongoose.Schema.Types.Mixed },
+  createdAt: { type: Date, default: Date.now, index: true }
+});
+
+const PackageSchema = new mongoose.Schema({
+  id: { type: String, required: true },
+  denom: { type: String, required: true },
+  name: { type: String, required: true },
+  amount: { type: Number, required: true },
+  price: { type: Number, required: true },
+  rawPrice: { type: Number, default: null },
+  rawUpdatedAt: { type: Date, default: null },
+  basePrice: { type: Number, default: null },
+  profitPercent: { type: Number, default: null },
+  discount: { type: String, default: null }
+}, { _id: false });
+
+const SettingSchema = new mongoose.Schema({
+  key: { type: String, unique: true, index: true, required: true },
+  value: { type: mongoose.Schema.Types.Mixed },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const CouponSchema = new mongoose.Schema({
+  code: { type: String, unique: true, index: true, required: true, uppercase: true },
+  title: { type: String, default: 'Promotional Discount' },
+  discountType: { type: String, default: 'percent' }, // 'percent' or 'fixed'
+  discountValue: { type: Number, required: true },
+  minSpend: { type: Number, default: 0 },
+  maxDiscount: { type: Number, default: null },
+  expiryDate: { type: String, default: null },
+  usageLimit: { type: Number, default: 100 },
+  usedCount: { type: Number, default: 0 },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now }
+});
+
+const GameSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  name: { type: String, required: true },
+  category: { type: String, default: 'popular' },
+  publisher: { type: String, default: 'Official Publisher' },
+  type: { type: String, default: 'Player ID Top-Up' },
+  badge: { type: String, default: 'Popular' },
+  instant: { type: Boolean, default: true },
+  requiresZone: { type: Boolean, default: false },
+  requiresCharname: { type: Boolean, default: false },
+  isVoucher: { type: Boolean, default: false },
+  requiredFields: { type: [String], default: ['userid'] },
+  inputSchema: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  fieldNotes: { type: String, default: '' },
+  topixGameCode: { type: String },
+  image: { type: String, required: true },
+  coverArt: { type: String },
+  currencyName: { type: String, default: 'Diamonds 💎' },
+  startingPrice: { type: Number, default: 0.99 },
+  packages: [PackageSchema],
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const UserSessionSchema = new mongoose.Schema({
+  token: { type: String, unique: true, index: true, required: true },
+  userId: { type: String, required: true, index: true },
+  createdAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true }
+});
+
+const DepositSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  userId: { type: String, required: true, index: true },
+  username: { type: String, default: '' },
+  amount: { type: Number, required: true },
+  network: { type: String, required: true },
+  txHash: { type: String, unique: true, index: true, required: true },
+  senderAddress: { type: String, default: '' },
+  status: { type: String, enum: ['Pending', 'Approved', 'Rejected'], default: 'Pending', index: true },
+  adminNote: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const TicketSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  userId: { type: String, default: null, index: true },
+  name: { type: String, default: '' },
+  email: { type: String, default: '' },
+  subject: { type: String, required: true },
+  category: { type: String, default: 'General Inquiry' },
+  message: { type: String, required: true },
+  status: { type: String, enum: ['Open', 'Replied', 'Resolved'], default: 'Open', index: true },
+  adminReply: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+let User, Order, Transaction, AdminSession, UserSession, DepositRequest, SupportTicket, TopixLog, AuditLog, Game, Setting, Coupon;
+try {
+  User = mongoose.model('User', UserSchema);
+  Order = mongoose.model('Order', OrderSchema);
+  Transaction = mongoose.model('Transaction', TransactionSchema);
+  AdminSession = mongoose.model('AdminSession', AdminSessionSchema);
+  UserSession = mongoose.model('UserSession', UserSessionSchema);
+  DepositRequest = mongoose.model('DepositRequest', DepositSchema);
+  SupportTicket = mongoose.model('SupportTicket', TicketSchema);
+  TopixLog = mongoose.model('TopixLog', TopixLogSchema);
+  AuditLog = mongoose.model('AuditLog', AuditLogSchema);
+  Game = mongoose.model('Game', GameSchema);
+  Setting = mongoose.model('Setting', SettingSchema);
+  Coupon = mongoose.model('Coupon', CouponSchema);
+} catch (e) {
+  User = mongoose.model('User');
+  Order = mongoose.model('Order');
+  Transaction = mongoose.model('Transaction');
+  AdminSession = mongoose.model('AdminSession');
+  UserSession = mongoose.model('UserSession');
+  DepositRequest = mongoose.model('DepositRequest');
+  SupportTicket = mongoose.model('SupportTicket');
+  TopixLog = mongoose.model('TopixLog');
+  AuditLog = mongoose.model('AuditLog');
+  Game = mongoose.model('Game');
+  Setting = mongoose.model('Setting');
+  Coupon = mongoose.model('Coupon');
+}
+
+// Clean empty baseline structure if offline (no dummy users, fake transactions, or dummy games)
+const INITIAL_FALLBACK_DATA = {
+  users: [],
+  transactions: [],
+  orders: [],
+  games: [],
+  topix_logs: [],
+  admin_sessions: [],
+  user_sessions: [],
+  deposit_requests: [],
+  support_tickets: [],
+  coupons: [],
+  audit_logs: [],
+  settings: {}
+};
+
+class DatabaseManager {
+  constructor() {
+    this.isMongoConnected = false;
+    this.mongoUri = process.env.MONGODB_URI ||
+      (process.env.DATABASE_URL && process.env.DATABASE_URL.startsWith('mongodb') ? process.env.DATABASE_URL : null);
+    this.lastMongoAttemptAt = 0;
+    this.localData = this.loadLocalFallback();
+    this.gameCache = new Map();
+    this.gamesListCache = new Map();
+    this.GAME_CACHE_TTL_MS = 15000;
+    this.readyPromise = this.init();
+  }
+
+  invalidateGameCache(gameId = null) {
+    this.gamesListCache.clear();
+    if (gameId) {
+      this.gameCache.delete(String(gameId).trim().toLowerCase());
+    } else {
+      this.gameCache.clear();
+    }
+  }
+
+  async ensureReady() {
+    if (this.readyPromise) {
+      await this.readyPromise;
+    }
+    if (this.mongoUri && !this.isMongoConnected && mongoose.connection.readyState !== 1) {
+      if ((Date.now() - this.lastMongoAttemptAt) > 10000) {
+        await this.connectMongo();
+      }
+    }
+    return true;
+  }
+
+  loadLocalFallback() {
+    try {
+      if (fs.existsSync(DB_FILE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(DB_FILE_PATH, 'utf8'));
+        return {
+          ...JSON.parse(JSON.stringify(INITIAL_FALLBACK_DATA)),
+          ...parsed
+        };
+      }
+    } catch (e) {}
+    return JSON.parse(JSON.stringify(INITIAL_FALLBACK_DATA));
+  }
+
+  saveLocalFallback(data) {
+    // Only persist db.json when MongoDB is intentionally omitted or local fallback is explicitly allowed
+    if (this.mongoUri && process.env.ALLOW_LOCAL_FALLBACK !== 'true') return;
+    try {
+      fs.writeFileSync(TEMP_FILE_PATH, JSON.stringify(data, null, 2), 'utf8');
+      fs.renameSync(TEMP_FILE_PATH, DB_FILE_PATH);
+    } catch (e) {}
+  }
+
+  async connectMongo() {
+    if (!this.mongoUri) return false;
+    if (mongoose.connection.readyState === 1) {
+      this.isMongoConnected = true;
+      return true;
+    }
+    this.lastMongoAttemptAt = Date.now();
+    try {
+      console.log('🔄 [MongoDB] Connecting to MongoDB Atlas cluster...');
+      await mongoose.connect(this.mongoUri, {
+        serverSelectionTimeoutMS: 20000,
+        connectTimeoutMS: 20000,
+        socketTimeoutMS: 45000,
+        family: 4
+      });
+      this.isMongoConnected = true;
+      console.log('✅ [MongoDB] CONNECTED TO MONGODB ATLAS CLUSTER SUCCESSFULLY!');
+      return true;
+    } catch (err) {
+      console.warn(`⚠️ [MongoDB] Connection warning: ${err.message}`);
+      this.isMongoConnected = false;
+      return false;
+    }
+  }
+
+  async init() {
+    if (!this.mongoUri) {
+      console.log('⚡ [MongoDB] No MONGODB_URI specified in .env. Running on persistent local storage engine.');
+      return;
+    }
+
+    mongoose.connection.on('connected', () => {
+      this.isMongoConnected = true;
+    });
+    mongoose.connection.on('disconnected', () => {
+      this.isMongoConnected = false;
+      console.warn('⚠️ [MongoDB] Connection lost; will retry on next request.');
+    });
+
+    const connected = await this.connectMongo();
+    if (!connected) {
+      if (process.env.ALLOW_LOCAL_FALLBACK === 'true') {
+        console.log('⚡ [MongoDB] Operating in explicit local fallback mode.');
+      } else {
+        console.error('❌ [MongoDB] Could not connect to Atlas. Check internet/Atlas IP whitelist (local file split-brain disabled).');
+      }
+    }
+  }
+
+  requirePrimaryDb() {
+    if (this.mongoUri && !this.isMongoConnected && process.env.ALLOW_LOCAL_FALLBACK !== 'true') {
+      throw new Error('Database connection unavailable (MongoDB Atlas disconnected). Please try again shortly.');
+    }
+  }
+
+  sanitizeUser(u) {
+    if (!u) return null;
+    const obj = typeof u.toObject === 'function' ? u.toObject() : { ...u };
+    delete obj.passwordHash;
+    delete obj.passwordSalt;
+    delete obj.__v;
+    return obj;
+  }
+
+  // ==================== USER & AUTH OPERATIONS ====================
+  async getUser(id) {
+    if (!id) return null;
+    if (this.isMongoConnected) {
+      try {
+        const u = await User.findOne({ id }).lean();
+        return this.sanitizeUser(u);
+      } catch (e) {
+        console.error('[MongoDB] getUser error:', e.message);
+      }
+    }
+    const found = (this.localData.users || []).find(u => u.id === id) || null;
+    return this.sanitizeUser(found);
+  }
+
+  async getUserByEmailOrUsername(identifier) {
+    if (!identifier) return null;
+    const clean = String(identifier).trim().toLowerCase();
+    if (this.isMongoConnected) {
+      try {
+        const u = await User.findOne({
+          $or: [
+            { email: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+            { username: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+          ]
+        }).lean();
+        return u || null;
+      } catch (e) {
+        console.error('[MongoDB] getUserByEmailOrUsername error:', e.message);
+      }
+    }
+    return (this.localData.users || []).find(
+      u => (u.email && u.email.toLowerCase() === clean) || (u.username && u.username.toLowerCase() === clean)
+    ) || null;
+  }
+
+  async registerCustomer({ username, email, password }) {
+    this.requirePrimaryDb();
+    const cleanUsername = String(username || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 32) {
+      throw new Error('Username must be 3 to 32 characters');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address');
+    }
+    if (!password || String(password).length < 6) {
+      throw new Error('Password must be at least 6 characters');
+    }
+
+    const existingUser = await this.getUserByEmailOrUsername(cleanEmail);
+    const existingName = await this.getUserByEmailOrUsername(cleanUsername);
+    if (existingUser || existingName) {
+      throw new Error('Username or email is already registered');
+    }
+
+    const { salt, hash } = hashSecret(password);
+    const id = `USR-${Math.floor(100000 + Math.random() * 900000)}`;
+    const userObj = {
+      id,
+      username: cleanUsername,
+      email: cleanEmail,
+      passwordHash: hash,
+      passwordSalt: salt,
+      walletBalance: 0.00,
+      currency: 'USDT',
+      status: 'Active',
+      role: 'Customer',
+      notes: 'Self-registered customer',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      const created = await User.create(userObj);
+      await this.logAuditEvent({
+        action: 'CUSTOMER_REGISTER',
+        category: 'Users',
+        actor: cleanUsername,
+        details: `New customer registered: ${cleanUsername} (${id})`,
+        metadata: { userId: id, email: cleanEmail }
+      });
+      return this.sanitizeUser(created.toObject());
+    }
+
+    if (!this.localData.users) this.localData.users = [];
+    this.localData.users.unshift({ ...userObj, createdAt: userObj.createdAt.toISOString(), updatedAt: userObj.updatedAt.toISOString() });
+    this.saveLocalFallback(this.localData);
+    return this.sanitizeUser(userObj);
+  }
+
+  async authenticateCustomer(identifier, password) {
+    this.requirePrimaryDb();
+    const user = await this.getUserByEmailOrUsername(identifier);
+    if (!user) return { success: false, error: 'Invalid username/email or password' };
+    if ((user.status || '').toLowerCase() === 'suspended') {
+      return { success: false, error: 'Your account has been suspended. Please contact support.' };
+    }
+    if (!user.passwordHash || !user.passwordSalt) {
+      return { success: false, error: 'Password login not enabled on this legacy account. Contact support.' };
+    }
+    if (!verifySecret(password, user.passwordHash, user.passwordSalt)) {
+      return { success: false, error: 'Invalid username/email or password' };
+    }
+    return { success: true, user: this.sanitizeUser(user) };
+  }
+
+  async changeCustomerPassword(userId, currentPassword, newPassword, keepToken = null) {
+    if (!userId) throw new Error('User ID required');
+    if (!currentPassword) throw new Error('Current password is required');
+    if (!newPassword || String(newPassword).length < 6) {
+      throw new Error('New password must be at least 6 characters');
+    }
+    const user = this.isMongoConnected
+      ? await User.findOne({ id: userId }).lean()
+      : (this.localData.users || []).find(u => u.id === userId);
+    if (!user) throw new Error('Account not found');
+    if (!user.passwordHash || !user.passwordSalt || !verifySecret(currentPassword, user.passwordHash, user.passwordSalt)) {
+      throw new Error('Current password is incorrect');
+    }
+
+    const { salt, hash } = hashSecret(newPassword);
+    if (this.isMongoConnected) {
+      await User.updateOne({ id: userId }, { $set: { passwordHash: hash, passwordSalt: salt, updatedAt: new Date() } });
+      const sessFilter = keepToken ? { userId, token: { $ne: keepToken } } : { userId };
+      await UserSession.deleteMany(sessFilter);
+    } else {
+      const localU = (this.localData.users || []).find(u => u.id === userId);
+      if (localU) {
+        localU.passwordHash = hash;
+        localU.passwordSalt = salt;
+        localU.updatedAt = new Date().toISOString();
+      }
+      this.localData.user_sessions = (this.localData.user_sessions || []).filter(
+        s => s.userId !== userId || (keepToken && s.token === keepToken)
+      );
+      this.saveLocalFallback(this.localData);
+    }
+
+    await this.logAuditEvent({
+      action: 'CUSTOMER_PASSWORD_CHANGE',
+      category: 'Security',
+      actor: user.username,
+      details: `Customer ${user.username} (${userId}) updated account password`,
+      metadata: { userId }
+    });
+    return true;
+  }
+
+  async adminSetCustomerPassword(userId, newPassword) {
+    if (!userId) throw new Error('User ID required');
+    if (!newPassword || String(newPassword).length < 6) {
+      throw new Error('Password must be at least 6 characters');
+    }
+    const { salt, hash } = hashSecret(newPassword);
+    if (this.isMongoConnected) {
+      const updated = await User.findOneAndUpdate(
+        { id: userId },
+        { $set: { passwordHash: hash, passwordSalt: salt, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!updated) throw new Error('Customer not found');
+      await UserSession.deleteMany({ userId });
+      await this.logAuditEvent({
+        action: 'ADMIN_USER_PASSWORD_RESET',
+        category: 'Security',
+        details: `Admin set/reset password for customer ${updated.username} (${userId})`,
+        metadata: { userId }
+      });
+      return this.sanitizeUser(updated);
+    }
+
+    const u = (this.localData.users || []).find(x => x.id === userId);
+    if (!u) throw new Error('Customer not found');
+    u.passwordHash = hash;
+    u.passwordSalt = salt;
+    u.updatedAt = new Date().toISOString();
+    this.localData.user_sessions = (this.localData.user_sessions || []).filter(s => s.userId !== userId);
+    this.saveLocalFallback(this.localData);
+    return this.sanitizeUser(u);
+  }
+
+  async insertUserSession(session) {
+    this.requirePrimaryDb();
+    if (this.isMongoConnected) {
+      try {
+        await UserSession.create(session);
+        return session;
+      } catch (e) {
+        console.error('[MongoDB] insertUserSession error:', e.message);
+      }
+    }
+    if (!this.localData.user_sessions) this.localData.user_sessions = [];
+    this.localData.user_sessions.unshift(session);
+    this.saveLocalFallback(this.localData);
+    return session;
+  }
+
+  async getUserSession(token) {
+    if (!token) return null;
+    if (this.isMongoConnected) {
+      try {
+        const s = await UserSession.findOne({ token, expiresAt: { $gt: new Date() } }).lean();
+        if (s) return s;
+      } catch (e) {}
+    }
+    return (this.localData.user_sessions || []).find(s => s.token === token && new Date(s.expiresAt) > new Date()) || null;
+  }
+
+  async deleteUserSession(token) {
+    if (!token) return;
+    if (this.isMongoConnected) {
+      try {
+        await UserSession.deleteOne({ token });
+      } catch (e) {}
+    }
+    this.localData.user_sessions = (this.localData.user_sessions || []).filter(s => s.token !== token);
+    this.saveLocalFallback(this.localData);
+  }
+
+  async getAllUsers() {
+    if (this.isMongoConnected) {
+      try {
+        const list = await User.find({}).sort({ createdAt: -1 }).lean();
+        return list.map(u => this.sanitizeUser(u));
+      } catch (e) {
+        console.error('[MongoDB] getAllUsers error:', e.message);
+      }
+    }
+    return (this.localData.users || []).map(u => this.sanitizeUser(u));
+  }
+
+  async updateUserBalance(userId, newBalance) {
+    const balNum = parseFloat(Number(newBalance).toFixed(2));
+    if (this.isMongoConnected) {
+      try {
+        const u = await User.findOneAndUpdate(
+          { id: userId },
+          { $set: { walletBalance: balNum, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        if (u) return this.sanitizeUser(u);
+      } catch (e) {
+        console.error('[MongoDB] updateUserBalance error:', e.message);
+      }
+    }
+
+    const u = (this.localData.users || []).find(user => user.id === userId);
+    if (u) {
+      u.walletBalance = balNum;
+      this.saveLocalFallback(this.localData);
+    }
+    return this.sanitizeUser(u);
+  }
+
+  async atomicDeductBalance(userId, amount) {
+    this.requirePrimaryDb();
+    const amt = parseFloat(Number(amount).toFixed(2));
+    if (isNaN(amt) || amt <= 0) return null;
+
+    if (this.isMongoConnected) {
+      const updated = await User.findOneAndUpdate(
+        { id: userId, status: { $ne: 'Suspended' }, walletBalance: { $gte: amt } },
+        { $inc: { walletBalance: -amt }, $set: { updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!updated) return null;
+      // Fix floating-point precision cleanly
+      const rounded = parseFloat(Number(updated.walletBalance).toFixed(2));
+      if (rounded !== updated.walletBalance) {
+        await User.updateOne({ id: userId }, { $set: { walletBalance: rounded } });
+        updated.walletBalance = rounded;
+      }
+      return this.sanitizeUser(updated);
+    }
+
+    const u = (this.localData.users || []).find(user => user.id === userId);
+    if (!u || (u.status || '').toLowerCase() === 'suspended' || Number(u.walletBalance) < amt) {
+      return null;
+    }
+    u.walletBalance = parseFloat((Number(u.walletBalance) - amt).toFixed(2));
+    this.saveLocalFallback(this.localData);
+    return this.sanitizeUser(u);
+  }
+
+  async atomicCreditBalance(userId, amount) {
+    this.requirePrimaryDb();
+    const amt = parseFloat(Number(amount).toFixed(2));
+    if (isNaN(amt) || amt <= 0) return null;
+
+    if (this.isMongoConnected) {
+      const updated = await User.findOneAndUpdate(
+        { id: userId },
+        { $inc: { walletBalance: amt }, $set: { updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!updated) return null;
+      const rounded = parseFloat(Number(updated.walletBalance).toFixed(2));
+      if (rounded !== updated.walletBalance) {
+        await User.updateOne({ id: userId }, { $set: { walletBalance: rounded } });
+        updated.walletBalance = rounded;
+      }
+      return this.sanitizeUser(updated);
+    }
+
+    const u = (this.localData.users || []).find(user => user.id === userId);
+    if (!u) return null;
+    u.walletBalance = parseFloat((Number(u.walletBalance) + amt).toFixed(2));
+    this.saveLocalFallback(this.localData);
+    return this.sanitizeUser(u);
+  }
+
+  // ==================== TRANSACTION OPERATIONS ====================
+  async insertTransaction(tx) {
+    const txObj = {
+      id: tx.id || `TX-${Math.floor(1000 + Math.random() * 9000)}`,
+      userId: tx.userId || null,
+      type: tx.type || 'Credit',
+      title: tx.title,
+      amount: parseFloat(Number(tx.amount).toFixed(2)),
+      currency: tx.currency || 'USDT',
+      status: tx.status || 'Completed',
+      createdAt: tx.createdAt ? new Date(tx.createdAt) : new Date()
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        const created = await Transaction.create(txObj);
+        return created.toObject();
+      } catch (e) {
+        console.error('[MongoDB] insertTransaction error:', e.message);
+      }
+    }
+
+    this.localData.transactions.unshift({ ...txObj, createdAt: txObj.createdAt.toISOString() });
+    this.saveLocalFallback(this.localData);
+    return txObj;
+  }
+
+  async getTransactions(userId = null, limit = 50) {
+    if (!userId) return [];
+    if (this.isMongoConnected) {
+      try {
+        const list = await Transaction.find({ userId }).sort({ createdAt: -1 }).limit(limit).lean();
+        return list.map(t => ({
+          ...t,
+          date: new Date(t.createdAt).toLocaleDateString()
+        }));
+      } catch (e) {
+        console.error('[MongoDB] getTransactions error:', e.message);
+      }
+    }
+    return this.localData.transactions.filter(t => t.userId === userId).slice(0, limit);
+  }
+
+  async getRecentWalletAdjustments(limit = 60) {
+    let list = [];
+    if (this.isMongoConnected) {
+      try {
+        list = await Transaction.find({ title: { $regex: '^Admin Adjustment:', $options: 'i' } })
+          .sort({ createdAt: -1 })
+          .limit(limit)
+          .lean();
+      } catch (e) {
+        console.error('[MongoDB] getRecentWalletAdjustments error:', e.message);
+      }
+    } else {
+      list = (this.localData.transactions || [])
+        .filter(t => /^Admin Adjustment:/i.test(String(t.title || '')))
+        .slice(0, limit);
+    }
+
+    const userIds = [...new Set(list.map(t => t.userId).filter(Boolean))];
+    const userMap = new Map();
+    if (userIds.length > 0) {
+      if (this.isMongoConnected) {
+        try {
+          const users = await User.find({ id: { $in: userIds } }, { id: 1, username: 1, email: 1, walletBalance: 1 }).lean();
+          users.forEach(u => userMap.set(u.id, u));
+        } catch (e) {
+          console.error('[MongoDB] adjustment user lookup error:', e.message);
+        }
+      } else {
+        (this.localData.users || []).forEach(u => {
+          if (userIds.includes(u.id)) userMap.set(u.id, u);
+        });
+      }
+    }
+
+    return list.map(t => {
+      const u = userMap.get(t.userId);
+      return {
+        ...t,
+        username: u ? u.username : t.userId,
+        currentBalance: u ? Number(u.walletBalance || 0) : null,
+        reason: String(t.title || '').replace(/^Admin Adjustment:\s*/i, '')
+      };
+    });
+  }
+
+  // ==================== ORDER OPERATIONS ====================
+  async insertOrder(order) {
+    const o = {
+      orderId: order.orderId,
+      reference: order.reference,
+      topixOrderId: order.topixOrderId || null,
+      userId: order.userId || null,
+      gameId: order.gameId,
+      gameName: order.gameName,
+      packageTitle: order.packageTitle,
+      amount: parseFloat(Number(order.amount).toFixed(2)),
+      currency: order.currency || 'USDT',
+      playerId: order.playerId,
+      zoneId: order.zoneId || null,
+      ign: order.ign || null,
+      paymentMethod: order.paymentMethod || '1Topupzone USDT Wallet',
+      status: order.status || 'Processing',
+      topixStatus: order.topixStatus || 'pending',
+      voucher: order.voucher || null,
+      sn: order.sn || null,
+      apiLatency: order.apiLatency || '0.9s',
+      txHash: order.txHash || null,
+      refunded: Boolean(order.refunded),
+      deliverySteps: order.deliverySteps || [],
+      createdAt: order.createdAt ? new Date(order.createdAt) : new Date(),
+      updatedAt: order.updatedAt ? new Date(order.updatedAt) : new Date()
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        const created = await Order.create(o);
+        return created.toObject();
+      } catch (e) {
+        console.error('[MongoDB] insertOrder error:', e.message);
+      }
+    }
+
+    this.localData.orders.unshift({ ...o, createdAt: o.createdAt.toISOString(), updatedAt: o.updatedAt.toISOString() });
+    this.saveLocalFallback(this.localData);
+    return o;
+  }
+
+  async getOrder(queryId) {
+    if (!queryId) return null;
+    const q = queryId.trim();
+
+    if (this.isMongoConnected) {
+      try {
+        const regex = new RegExp(`^${q}$`, 'i');
+        const o = await Order.findOne({
+          $or: [
+            { orderId: regex },
+            { reference: regex },
+            { topixOrderId: regex }
+          ]
+        }).lean();
+        if (o) return o;
+      } catch (e) {
+        console.error('[MongoDB] getOrder error:', e.message);
+      }
+    }
+
+    return this.localData.orders.find(o => 
+      o.orderId.toUpperCase() === q.toUpperCase() ||
+      (o.reference && o.reference.toUpperCase() === q.toUpperCase()) ||
+      (o.topixOrderId && o.topixOrderId.toUpperCase() === q.toUpperCase())
+    ) || null;
+  }
+
+  async getOrders({ status, search, userId, limit = 50, offset = 0 } = {}) {
+    if (this.isMongoConnected) {
+      try {
+        const query = {};
+        if (userId) {
+          query.userId = userId;
+        }
+        if (status && status !== 'all') {
+          const safeStatus = String(status).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          query.status = new RegExp(`^${safeStatus}$`, 'i');
+        }
+        if (search) {
+          const safeSearch = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const sRegex = new RegExp(safeSearch, 'i');
+          query.$or = [
+            { orderId: sRegex },
+            { reference: sRegex },
+            { topixOrderId: sRegex },
+            { playerId: sRegex },
+            { ign: sRegex },
+            { gameName: sRegex }
+          ];
+        }
+
+        const total = await Order.countDocuments(query);
+        const orders = await Order.find(query).sort({ createdAt: -1 }).skip(offset).limit(limit).lean();
+
+        return { total, orders };
+      } catch (e) {
+        console.error('[MongoDB] getOrders error:', e.message);
+      }
+    }
+
+    let list = this.localData.orders || [];
+    if (userId) {
+      list = list.filter(o => o.userId === userId);
+    }
+    if (status && status !== 'all') {
+      list = list.filter(o => (o.status || '').toLowerCase() === status.toLowerCase());
+    }
+    if (search) {
+      const s = search.toLowerCase();
+      list = list.filter(o => 
+        (o.orderId && o.orderId.toLowerCase().includes(s)) ||
+        (o.reference && o.reference.toLowerCase().includes(s)) ||
+        (o.topixOrderId && o.topixOrderId.toLowerCase().includes(s)) ||
+        (o.playerId && o.playerId.toLowerCase().includes(s)) ||
+        (o.ign && o.ign.toLowerCase().includes(s)) ||
+        (o.gameName && o.gameName.toLowerCase().includes(s))
+      );
+    }
+
+    return {
+      total: list.length,
+      orders: list.slice(offset, offset + limit)
+    };
+  }
+
+  async updateOrder(orderId, updates) {
+    if (this.isMongoConnected) {
+      try {
+        const regex = new RegExp(`^${orderId}$`, 'i');
+        const o = await Order.findOneAndUpdate(
+          { orderId: regex },
+          { $set: { ...updates, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        if (o) return o;
+      } catch (e) {
+        console.error('[MongoDB] updateOrder error:', e.message);
+      }
+    }
+
+    const order = this.localData.orders.find(o => o.orderId.toUpperCase() === orderId.toUpperCase());
+    if (order) {
+      Object.assign(order, updates, { updatedAt: new Date().toISOString() });
+      this.saveLocalFallback(this.localData);
+      return order;
+    }
+    return null;
+  }
+
+  // ==================== ADMIN SESSIONS ====================
+  async insertAdminSession(session) {
+    if (this.isMongoConnected) {
+      try {
+        const created = await AdminSession.create(session);
+        return created.toObject();
+      } catch (e) {
+        console.error('[MongoDB] insertAdminSession error:', e.message);
+      }
+    }
+    this.localData.admin_sessions.unshift(session);
+    this.saveLocalFallback(this.localData);
+    return session;
+  }
+
+  async getAdminSession(token) {
+    if (!token) return null;
+    if (this.isMongoConnected) {
+      try {
+        const s = await AdminSession.findOne({
+          token,
+          expiresAt: { $gt: new Date() }
+        }).lean();
+        if (s) return s;
+      } catch (e) {
+        console.error('[MongoDB] getAdminSession error:', e.message);
+      }
+    }
+    return this.localData.admin_sessions.find(s => s.token === token && new Date(s.expiresAt) > new Date()) || null;
+  }
+
+  async deleteAdminSession(token) {
+    if (this.isMongoConnected) {
+      try {
+        await AdminSession.deleteOne({ token });
+      } catch (e) {}
+    }
+    this.localData.admin_sessions = this.localData.admin_sessions.filter(s => s.token !== token);
+    this.saveLocalFallback(this.localData);
+  }
+
+  // ==================== TOPIX AUDIT LOGS ====================
+  async logTopixEvent(type, payload, result = null) {
+    const logItem = {
+      id: `LOG-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      type,
+      payload,
+      result,
+      createdAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        await TopixLog.create(logItem);
+      } catch (e) {
+        console.error('[MongoDB] logTopixEvent error:', e.message);
+      }
+      this.localData.topix_logs.unshift({ ...logItem, timestamp: logItem.createdAt.toISOString() });
+      if (this.localData.topix_logs.length > 100) this.localData.topix_logs.pop();
+      return logItem;
+    }
+
+    this.localData.topix_logs.unshift({ ...logItem, timestamp: logItem.createdAt.toISOString() });
+    if (this.localData.topix_logs.length > 100) this.localData.topix_logs.pop();
+    this.saveLocalFallback(this.localData);
+    return logItem;
+  }
+
+  async getTopixLogs(limit = 50) {
+    if (this.isMongoConnected) {
+      try {
+        const logs = await TopixLog.find({}).sort({ createdAt: -1 }).limit(limit).lean();
+        return logs.map(l => ({
+          ...l,
+          timestamp: l.createdAt
+        }));
+      } catch (e) {
+        console.error('[MongoDB] getTopixLogs error:', e.message);
+      }
+    }
+    return this.localData.topix_logs.slice(0, limit);
+  }
+
+  // ==================== AGGREGATED STATS ====================
+  async getOverviewStats() {
+    if (this.isMongoConnected) {
+      try {
+        const totalOrders = await Order.countDocuments();
+        const completedOrders = await Order.countDocuments({ status: 'Completed' });
+        const processingOrders = await Order.countDocuments({ status: 'Processing' });
+        const failedOrders = await Order.countDocuments({ status: 'Failed' });
+        const cancelledOrders = await Order.countDocuments({ status: 'Cancelled' });
+
+        const volumeAggr = await Order.aggregate([
+          { $match: { status: 'Completed' } },
+          { $group: { _id: null, total: { $sum: '$amount' } } }
+        ]);
+        const totalVolumeUSDT = volumeAggr[0] ? parseFloat(volumeAggr[0].total.toFixed(2)) : 0;
+
+        const usersAggr = await User.aggregate([
+          { $group: { _id: null, liabilities: { $sum: '$walletBalance' } } }
+        ]);
+        const totalUserLiabilities = usersAggr[0] ? parseFloat(usersAggr[0].liabilities.toFixed(2)) : 0;
+
+        return {
+          totalOrders,
+          completedOrders,
+          processingOrders,
+          failedOrders,
+          cancelledOrders,
+          totalVolumeUSDT,
+          totalUserLiabilities
+        };
+      } catch (e) {
+        console.error('[MongoDB] getOverviewStats error:', e.message);
+      }
+    }
+
+    const allOrders = this.localData.orders;
+    const allUsers = this.localData.users;
+    return {
+      totalOrders: allOrders.length,
+      completedOrders: allOrders.filter(o => o.status === 'Completed').length,
+      processingOrders: allOrders.filter(o => o.status === 'Processing').length,
+      failedOrders: allOrders.filter(o => o.status === 'Failed').length,
+      cancelledOrders: allOrders.filter(o => o.status === 'Cancelled').length,
+      totalVolumeUSDT: allOrders.filter(o => o.status === 'Completed').reduce((sum, o) => sum + (Number(o.amount) || 0), 0),
+      totalUserLiabilities: allUsers.reduce((sum, u) => sum + (Number(u.walletBalance) || 0), 0)
+    };
+  }
+
+  // ==================== PRODUCT / GAME CATALOG OPERATIONS ====================
+  async getGames(includeInactive = false) {
+    const sortByNameAlpha = (arr) => [...arr].sort((a, b) => {
+      const cmp = String(a?.name || '').trim().localeCompare(String(b?.name || '').trim(), undefined, { sensitivity: 'base' });
+      return cmp !== 0 ? cmp : String(a?.id || '').localeCompare(String(b?.id || ''));
+    });
+
+    const cacheKey = includeInactive ? 'all' : 'active';
+    const cached = this.gamesListCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < this.GAME_CACHE_TTL_MS) {
+      return cached.list;
+    }
+
+    if (this.isMongoConnected) {
+      try {
+        const query = includeInactive ? {} : { isActive: { $ne: false } };
+        const rawList = await Game.find(query).lean();
+        const list = sortByNameAlpha(rawList);
+        const now = Date.now();
+        this.gamesListCache.set(cacheKey, { ts: now, list });
+        list.forEach(g => {
+          if (g && g.id) this.gameCache.set(String(g.id).trim().toLowerCase(), { ts: now, game: g });
+        });
+        return list;
+      } catch (e) {
+        console.error('[MongoDB] getGames error:', e.message);
+      }
+    }
+    const local = this.localData.games || [];
+    const filtered = includeInactive ? local : local.filter(g => g.isActive !== false);
+    return sortByNameAlpha(filtered);
+  }
+
+  async getGame(id) {
+    if (!id) return null;
+    const cleanId = String(id).trim().toLowerCase();
+    const cached = this.gameCache.get(cleanId);
+    if (cached && (Date.now() - cached.ts) < this.GAME_CACHE_TTL_MS) {
+      return cached.game;
+    }
+
+    if (this.isMongoConnected) {
+      try {
+        const g = await Game.findOne({ id: cleanId }).lean();
+        if (g) {
+          this.gameCache.set(cleanId, { ts: Date.now(), game: g });
+          return g;
+        }
+      } catch (e) {
+        console.error('[MongoDB] getGame error:', e.message);
+      }
+    }
+    const local = this.localData.games || [];
+    return local.find(g => g.id.toLowerCase() === cleanId) || null;
+  }
+
+  async addGame(gameData) {
+    const rawId = gameData.id || gameData.name;
+    const cleanId = String(rawId).toLowerCase().replace(/[^a-z0-9_-]/g, '').trim();
+    const packages = Array.isArray(gameData.packages) ? gameData.packages : [];
+    const startingPrice = packages.length > 0 
+      ? Math.min(...packages.map(p => Number(p.price) || 0.99))
+      : Number(gameData.startingPrice) || 0.99;
+
+    const inputSchema = Array.isArray(gameData.inputSchema) ? gameData.inputSchema : [];
+    const requiredFields = Array.isArray(gameData.requiredFields)
+      ? gameData.requiredFields
+      : (inputSchema.length > 0 ? inputSchema.map(f => f.key) : (gameData.isVoucher ? [] : (gameData.requiresZone ? ['userid', 'serverid'] : ['userid'])));
+    const isVoucher = Boolean(gameData.isVoucher || (inputSchema.length === 0 && requiredFields.length === 0 && /voucher|gift/i.test(String(gameData.type || ''))));
+    const requiresZone = !isVoucher && Boolean(gameData.requiresZone || requiredFields.includes('serverid') || inputSchema.some(f => f.key === 'serverid'));
+    const requiresCharname = !isVoucher && Boolean(gameData.requiresCharname || requiredFields.includes('charname') || inputSchema.some(f => f.key === 'charname'));
+    const resolvedType = isVoucher ? 'Voucher Code' : (requiresZone ? 'Player ID + Zone ID' : (gameData.type || 'Player ID Top-Up'));
+
+    const newGame = {
+      id: cleanId,
+      name: gameData.name,
+      category: gameData.category || 'popular',
+      publisher: gameData.publisher || 'Official Publisher',
+      type: resolvedType,
+      badge: gameData.badge || 'Popular',
+      instant: gameData.instant !== false,
+      requiresZone,
+      requiresCharname,
+      isVoucher,
+      requiredFields,
+      inputSchema,
+      fieldNotes: String(gameData.fieldNotes || '').trim(),
+      topixGameCode: gameData.topixGameCode || null,
+      image: gameData.image || 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80',
+      coverArt: gameData.coverArt || 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80',
+      currencyName: gameData.currencyName || 'Diamonds 💎',
+      startingPrice: Number(startingPrice.toFixed(2)),
+      packages: packages.map((p, idx) => {
+        const raw = normalizeRawRate(p.rawPrice ?? p.basePrice ?? p.price, 0.99);
+        return {
+          id: p.id || `${cleanId}-pkg-${idx + 1}`,
+          denom: String(p.denom || p.amount || idx + 1),
+          name: p.name || `${p.amount || 100} ${gameData.currencyName || 'Units'}`,
+          amount: Number(p.amount) || 100,
+          price: Number(p.price) || 0.99,
+          rawPrice: raw,
+          rawUpdatedAt: p.rawUpdatedAt ? new Date(p.rawUpdatedAt) : new Date(),
+          basePrice: raw,
+          profitPercent: (p.profitPercent !== undefined && p.profitPercent !== null) ? Number(p.profitPercent) : 0,
+          discount: p.discount || null
+        };
+      }),
+      isActive: true,
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        const doc = await Game.findOneAndUpdate(
+          { id: cleanId },
+          { $set: newGame },
+          { upsert: true, returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        return doc;
+      } catch (e) {
+        console.error('[MongoDB] addGame error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const existingIdx = this.localData.games.findIndex(g => g.id === cleanId);
+    if (existingIdx > -1) {
+      this.localData.games[existingIdx] = newGame;
+    } else {
+      this.localData.games.push(newGame);
+    }
+    this.saveLocalFallback(this.localData);
+    return newGame;
+  }
+
+  async updateGame(id, updateData) {
+    const cleanId = String(id).trim().toLowerCase();
+    updateData.updatedAt = new Date();
+
+    if (Array.isArray(updateData.inputSchema)) {
+      updateData.requiredFields = Array.isArray(updateData.requiredFields)
+        ? updateData.requiredFields
+        : updateData.inputSchema.map(f => f.key);
+      if (updateData.isVoucher !== undefined) {
+        updateData.isVoucher = Boolean(updateData.isVoucher);
+      }
+      if (!updateData.isVoucher) {
+        updateData.requiresZone = Boolean(
+          updateData.requiresZone ||
+          updateData.inputSchema.some(f => f.key === 'serverid') ||
+          updateData.requiredFields.includes('serverid')
+        );
+        updateData.requiresCharname = Boolean(
+          updateData.requiresCharname ||
+          updateData.inputSchema.some(f => f.key === 'charname') ||
+          updateData.requiredFields.includes('charname')
+        );
+      } else {
+        updateData.requiresZone = false;
+        updateData.requiresCharname = false;
+      }
+    }
+
+    if (Array.isArray(updateData.packages) && updateData.packages.length > 0) {
+      updateData.packages = updateData.packages.map((p, idx) => {
+        const raw = normalizeRawRate(p.rawPrice ?? p.basePrice ?? p.price, 0.99);
+        return {
+          ...p,
+          id: p.id || `${cleanId}-p${idx + 1}`,
+          denom: String(p.denom || p.amount || idx + 1),
+          amount: Number(p.amount) || 100,
+          price: Number(p.price) || 0.99,
+          rawPrice: raw,
+          basePrice: raw,
+          rawUpdatedAt: p.rawUpdatedAt || new Date(),
+          profitPercent: (p.profitPercent !== undefined && p.profitPercent !== null) ? Number(p.profitPercent) : 0
+        };
+      });
+      updateData.startingPrice = Math.min(...updateData.packages.map(p => Number(p.price) || 0.99));
+    }
+
+    if (this.isMongoConnected) {
+      try {
+        const updated = await Game.findOneAndUpdate(
+          { id: cleanId },
+          { $set: updateData },
+          { returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        return updated;
+      } catch (e) {
+        console.error('[MongoDB] updateGame error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const idx = this.localData.games.findIndex(g => g.id === cleanId);
+    if (idx > -1) {
+      this.localData.games[idx] = { ...this.localData.games[idx], ...updateData };
+      this.saveLocalFallback(this.localData);
+      return this.localData.games[idx];
+    }
+    return null;
+  }
+
+  async deleteGame(id) {
+    const cleanId = String(id).trim().toLowerCase();
+    if (this.isMongoConnected) {
+      try {
+        await Game.deleteOne({ id: cleanId });
+        this.invalidateGameCache(cleanId);
+        return true;
+      } catch (e) {
+        console.error('[MongoDB] deleteGame error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    this.localData.games = this.localData.games.filter(g => g.id !== cleanId);
+    this.saveLocalFallback(this.localData);
+    return true;
+  }
+
+  // ==================== SETTINGS & WHOLESALE PRICE SYNC ====================
+  async getSetting(key, defaultValue = null) {
+    if (this.isMongoConnected) {
+      try {
+        const doc = await Setting.findOne({ key }).lean();
+        if (doc && doc.value !== undefined) return doc.value;
+      } catch (e) {
+        console.error('[MongoDB] getSetting error:', e.message);
+      }
+    }
+    if (!this.localData.settings) this.localData.settings = {};
+    return this.localData.settings[key] !== undefined ? this.localData.settings[key] : defaultValue;
+  }
+
+  async setSetting(key, value) {
+    if (this.isMongoConnected) {
+      try {
+        await Setting.findOneAndUpdate(
+          { key },
+          { $set: { value, updatedAt: new Date() } },
+          { upsert: true, returnDocument: 'after' }
+        );
+      } catch (e) {
+        console.error('[MongoDB] setSetting error:', e.message);
+      }
+    }
+    if (!this.localData.settings) this.localData.settings = {};
+    this.localData.settings[key] = value;
+    this.saveLocalFallback(this.localData);
+    return value;
+  }
+
+  async persistUpdatedGamePackages(cleanId, updatedPackages, fallbackStartingPrice = 0.99) {
+    const newStartingPrice = updatedPackages.length > 0
+      ? Math.min(...updatedPackages.map(p => Number(p.price) || 0.99))
+      : fallbackStartingPrice;
+
+    if (this.isMongoConnected) {
+      try {
+        const doc = await Game.findOneAndUpdate(
+          { id: cleanId },
+          {
+            $set: {
+              packages: updatedPackages,
+              startingPrice: newStartingPrice,
+              updatedAt: new Date()
+            }
+          },
+          { returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        return doc;
+      } catch (e) {
+        console.error('[MongoDB] persistUpdatedGamePackages error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const idx = this.localData.games.findIndex(g => g.id === cleanId);
+    if (idx > -1) {
+      this.localData.games[idx].packages = updatedPackages;
+      this.localData.games[idx].startingPrice = newStartingPrice;
+      this.localData.games[idx].updatedAt = new Date().toISOString();
+      this.saveLocalFallback(this.localData);
+      return this.localData.games[idx];
+    }
+    return null;
+  }
+
+  // Sync rawPrice (from live Topix API) and recalculate retail price from rawPrice * (1 + profit% / 100)
+  async syncCatalogWithTopixRates({ gameId = 'all', profitPercent = 0, pricelistsByGameId = {}, updateRetailPrices = true } = {}) {
+    const margin = parseFloat(profitPercent) || 0;
+    const isAll = !gameId || gameId === 'all';
+    const targetGames = isAll ? await this.getGames(true) : [await this.getGame(gameId)];
+
+    const now = new Date();
+    let totalUpdated = 0;
+    let syncedGamesCount = 0;
+    let liveMatchedCount = 0;
+    let rawChangedCount = 0;
+    const items = [];
+
+    for (const game of targetGames) {
+      if (!game || !Array.isArray(game.packages)) continue;
+
+      const cleanId = String(game.id).trim().toLowerCase();
+      const topixKey = game.topixGameCode ? String(game.topixGameCode).trim().toLowerCase() : null;
+      const pricelist = pricelistsByGameId[cleanId] || (topixKey ? pricelistsByGameId[topixKey] : null) || null;
+
+      const updatedPackages = game.packages.map(p => {
+        const pkgObj = typeof p.toObject === 'function' ? p.toObject() : { ...p };
+        const previousRaw = resolvePackageRawPrice(pkgObj);
+        const match = pricelist ? findWholesaleMatch(pkgObj, pricelist) : null;
+
+        let nextRaw = previousRaw;
+        let rawSource = 'stored_fallback';
+        let rawChanged = false;
+
+        if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
+          nextRaw = normalizeRawRate(match.rawPrice);
+          rawSource = 'topix_live';
+          rawChanged = Math.abs(nextRaw - previousRaw) > 0.00005;
+          liveMatchedCount++;
+          if (rawChanged) rawChangedCount++;
+        }
+
+        const currentPrice = Number(pkgObj.price) || nextRaw;
+        const effectiveMargin = updateRetailPrices
+          ? margin
+          : (pkgObj.profitPercent !== null && pkgObj.profitPercent !== undefined ? Number(pkgObj.profitPercent) : margin);
+        const newRetail = computeRetailFromRaw(nextRaw, effectiveMargin);
+
+        pkgObj.rawPrice = nextRaw;
+        pkgObj.basePrice = nextRaw;
+        if (rawSource === 'topix_live') {
+          pkgObj.rawUpdatedAt = now;
+        }
+        if (updateRetailPrices) {
+          pkgObj.profitPercent = effectiveMargin;
+          pkgObj.price = newRetail;
+        }
+
+        const profitAmount = Number((pkgObj.price - nextRaw).toFixed(2));
+        const priceDiff = Number((pkgObj.price - currentPrice).toFixed(2));
+
+        items.push({
+          gameId: game.id,
+          gameName: game.name,
+          topixCode: game.topixGameCode || null,
+          packageId: pkgObj.id,
+          packageName: pkgObj.name,
+          denom: pkgObj.denom,
+          rawPrice: nextRaw,
+          previousRawPrice: previousRaw,
+          rawSource,
+          rawChanged,
+          basePrice: nextRaw,
+          currentPrice: Number(currentPrice.toFixed(2)),
+          profitPercent: effectiveMargin,
+          newPrice: Number(pkgObj.price.toFixed(2)),
+          profitAmount,
+          priceDiff
+        });
+
+        totalUpdated++;
+        return pkgObj;
+      });
+
+      const persisted = await this.persistUpdatedGamePackages(cleanId, updatedPackages, game.startingPrice || 0.99);
+      if (persisted) syncedGamesCount++;
+    }
+
+    return {
+      success: true,
+      updatedCount: totalUpdated,
+      syncedGamesCount,
+      liveMatchedCount,
+      rawChangedCount,
+      profitPercent: margin,
+      items,
+      syncedAt: now.toISOString()
+    };
+  }
+
+  // Sync retail prices using the website's rawPrice/base rates + profit margin %
+  async syncGamePricesFromWebsite(gameId = 'all', profitPercent = 0) {
+    return this.syncCatalogWithTopixRates({
+      gameId,
+      profitPercent,
+      pricelistsByGameId: {},
+      updateRetailPrices: true
+    });
+  }
+
+  // Update a single package's rawPrice / baseline price (exact up to 4 decimals)
+  async updatePackageBasePrice(gameId, packageId, newBasePrice) {
+    const cleanId = String(gameId).trim().toLowerCase();
+    const game = await this.getGame(cleanId);
+    if (!game) return null;
+
+    const rawNum = normalizeRawRate(newBasePrice, 0.01);
+    let found = false;
+
+    const updatedPackages = (game.packages || []).map(p => {
+      const pkgObj = typeof p.toObject === 'function' ? p.toObject() : { ...p };
+      if (pkgObj.id === packageId) {
+        found = true;
+        pkgObj.rawPrice = rawNum;
+        pkgObj.basePrice = rawNum;
+        pkgObj.rawUpdatedAt = new Date();
+        const margin = Number(pkgObj.profitPercent) || 0;
+        pkgObj.price = computeRetailFromRaw(rawNum, margin);
+      }
+      return pkgObj;
+    });
+
+    if (!found) return null;
+    return this.persistUpdatedGamePackages(cleanId, updatedPackages, game.startingPrice || 0.99);
+  }
+
+  async addPackage(gameId, newPkg) {
+    const cleanId = String(gameId).trim().toLowerCase();
+    const game = await this.getGame(cleanId);
+    if (!game) return null;
+
+    const pkgId = newPkg.id || `${cleanId}_${Date.now()}`;
+    const rawPrice = normalizeRawRate(newPkg.rawPrice ?? newPkg.basePrice ?? newPkg.price, 0.99);
+    const profitPercent = (newPkg.profitPercent !== undefined && newPkg.profitPercent !== null)
+      ? Number(newPkg.profitPercent)
+      : 15;
+    const price = Number(newPkg.price) || computeRetailFromRaw(rawPrice, profitPercent);
+
+    const pkgObj = {
+      id: pkgId,
+      name: newPkg.name || 'New Denomination',
+      denom: String(newPkg.denom || newPkg.name || pkgId),
+      amount: Number(newPkg.amount) || 1,
+      rawPrice,
+      rawUpdatedAt: new Date(),
+      basePrice: rawPrice,
+      price: Math.max(0.01, parseFloat(price.toFixed(2))),
+      profitPercent: parseFloat(profitPercent.toFixed(2)),
+      discount: newPkg.discount ? String(newPkg.discount).trim() : null
+    };
+
+    const updatedPackages = [...(game.packages || []), pkgObj];
+    const newStartingPrice = Math.min(...updatedPackages.map(p => Number(p.price) || 0.99));
+
+    if (this.isMongoConnected) {
+      try {
+        const updated = await Game.findOneAndUpdate(
+          { id: cleanId },
+          { $set: { packages: updatedPackages, startingPrice: newStartingPrice, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        await this.logAuditEvent({
+          action: 'PACKAGE_ADD',
+          category: 'Catalog',
+          details: `Added new package "${pkgObj.name}" to ${game.name} ($${pkgObj.price} USDT)`,
+          metadata: { gameId: cleanId, package: pkgObj }
+        });
+        return updated;
+      } catch (e) {
+        console.error('[MongoDB] addPackage error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const idx = this.localData.games.findIndex(g => g.id === cleanId);
+    if (idx > -1) {
+      this.localData.games[idx].packages = updatedPackages;
+      this.localData.games[idx].startingPrice = newStartingPrice;
+      this.saveLocalFallback(this.localData);
+      return this.localData.games[idx];
+    }
+    return null;
+  }
+
+  async deletePackage(gameId, packageId) {
+    const cleanId = String(gameId).trim().toLowerCase();
+    const game = await this.getGame(cleanId);
+    if (!game) return null;
+
+    const updatedPackages = (game.packages || []).filter(p => p.id !== packageId);
+    const newStartingPrice = updatedPackages.length > 0
+      ? Math.min(...updatedPackages.map(p => Number(p.price) || 0.99))
+      : 0.99;
+
+    if (this.isMongoConnected) {
+      try {
+        const updated = await Game.findOneAndUpdate(
+          { id: cleanId },
+          { $set: { packages: updatedPackages, startingPrice: newStartingPrice, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        await this.logAuditEvent({
+          action: 'PACKAGE_DELETE',
+          category: 'Catalog',
+          details: `Deleted package ${packageId} from ${game.name}`,
+          metadata: { gameId: cleanId, packageId }
+        });
+        return updated;
+      } catch (e) {
+        console.error('[MongoDB] deletePackage error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const idx = this.localData.games.findIndex(g => g.id === cleanId);
+    if (idx > -1) {
+      this.localData.games[idx].packages = updatedPackages;
+      this.localData.games[idx].startingPrice = newStartingPrice;
+      this.saveLocalFallback(this.localData);
+      return this.localData.games[idx];
+    }
+    return null;
+  }
+
+  async syncGamePrices(gameId, profitPercent, wholesalePricelist) {
+    const cleanId = String(gameId).trim().toLowerCase();
+    return this.syncCatalogWithTopixRates({
+      gameId: cleanId,
+      profitPercent,
+      pricelistsByGameId: wholesalePricelist ? { [cleanId]: wholesalePricelist } : {},
+      updateRetailPrices: true
+    });
+  }
+
+  // ==================== ADVANCED AUDIT LOGGING ====================
+  async logAuditEvent({ action, category = 'General', actor = 'Admin', details, metadata = null }) {
+    const logEntry = {
+      id: `AUDIT-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      action,
+      category,
+      actor,
+      details: String(details || action),
+      metadata: metadata || null,
+      createdAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        await AuditLog.create(logEntry);
+        return logEntry;
+      } catch (e) {
+        console.error('[MongoDB] logAuditEvent error:', e.message);
+      }
+    }
+
+    if (!this.localData.audit_logs) this.localData.audit_logs = [];
+    this.localData.audit_logs.unshift({ ...logEntry, createdAt: logEntry.createdAt.toISOString() });
+    if (this.localData.audit_logs.length > 500) this.localData.audit_logs.pop();
+    this.saveLocalFallback(this.localData);
+    return logEntry;
+  }
+
+  async getAuditLogs({ category, search, limit = 50, offset = 0 } = {}) {
+    if (this.isMongoConnected) {
+      try {
+        const query = {};
+        if (category && category !== 'all') {
+          const safeCat = String(category).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          query.category = new RegExp(`^${safeCat}$`, 'i');
+        }
+        if (search) {
+          const safeS = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const sRegex = new RegExp(safeS, 'i');
+          query.$or = [
+            { action: sRegex },
+            { details: sRegex },
+            { actor: sRegex }
+          ];
+        }
+        const [logs, total] = await Promise.all([
+          AuditLog.find(query).sort({ createdAt: -1 }).skip(offset).limit(limit).lean(),
+          AuditLog.countDocuments(query)
+        ]);
+        return { logs, total };
+      } catch (e) {
+        console.error('[MongoDB] getAuditLogs error:', e.message);
+      }
+    }
+
+    let list = this.localData.audit_logs || [];
+    if (category && category !== 'all') {
+      list = list.filter(l => (l.category || '').toLowerCase() === category.toLowerCase());
+    }
+    if (search) {
+      const s = search.toLowerCase();
+      list = list.filter(l => (l.action && l.action.toLowerCase().includes(s)) || (l.details && l.details.toLowerCase().includes(s)));
+    }
+    return {
+      logs: list.slice(offset, offset + limit),
+      total: list.length
+    };
+  }
+
+  // ==================== ADVANCED USER MANAGEMENT ====================
+  async createUser(userData) {
+    this.requirePrimaryDb();
+    const cleanUsername = String(userData.username || '').trim();
+    const cleanEmail = String(userData.email || '').trim().toLowerCase();
+    const rawPassword = String(userData.password || '');
+
+    if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 32) {
+      throw new Error('Username must be 3 to 32 characters');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address');
+    }
+    if (!rawPassword || rawPassword.length < 6) {
+      throw new Error('Initial password must be at least 6 characters so the customer can sign in');
+    }
+
+    const existingEmail = await this.getUserByEmailOrUsername(cleanEmail);
+    const existingName = await this.getUserByEmailOrUsername(cleanUsername);
+    if (existingEmail || existingName) {
+      throw new Error('Username or email is already registered');
+    }
+
+    const { salt, hash } = hashSecret(rawPassword);
+    const id = `USR-${Math.floor(100000 + Math.random() * 900000)}`;
+    const bal = Math.max(0, parseFloat(Number(userData.walletBalance || 0).toFixed(2)));
+    const userObj = {
+      id,
+      username: cleanUsername,
+      email: cleanEmail,
+      passwordHash: hash,
+      passwordSalt: salt,
+      walletBalance: bal,
+      currency: userData.currency || 'USDT',
+      status: userData.status || 'Active',
+      role: userData.role || 'Customer',
+      notes: userData.notes || '',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      const created = await User.create(userObj);
+      if (bal > 0) {
+        await this.insertTransaction({
+          userId: id,
+          type: 'Credit',
+          title: 'Initial Wallet Balance Deposit',
+          amount: bal,
+          currency: 'USDT',
+          status: 'Completed'
+        });
+      }
+      await this.logAuditEvent({
+        action: 'USER_CREATE',
+        category: 'Users',
+        details: `Created customer account ${cleanUsername} (${id}) with ${bal} USDT`,
+        metadata: { userId: id, username: cleanUsername, balance: bal }
+      });
+      return this.sanitizeUser(created.toObject());
+    }
+
+    if (!this.localData.users) this.localData.users = [];
+    this.localData.users.unshift({ ...userObj, createdAt: userObj.createdAt.toISOString(), updatedAt: userObj.updatedAt.toISOString() });
+    if (bal > 0) {
+      await this.insertTransaction({
+        userId: id,
+        type: 'Credit',
+        title: 'Initial Wallet Balance Deposit',
+        amount: bal,
+        currency: 'USDT',
+        status: 'Completed'
+      });
+    }
+    this.saveLocalFallback(this.localData);
+    return this.sanitizeUser(userObj);
+  }
+
+  async updateUserStatus(userId, status) {
+    if (this.isMongoConnected) {
+      try {
+        const updated = await User.findOneAndUpdate(
+          { id: userId },
+          { $set: { status, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        await this.logAuditEvent({
+          action: 'USER_STATUS_CHANGE',
+          category: 'Users',
+          details: `Updated user ${userId} status to ${status}`,
+          metadata: { userId, status }
+        });
+        return updated;
+      } catch (e) {
+        console.error('[MongoDB] updateUserStatus error:', e.message);
+      }
+    }
+    const u = this.localData.users.find(u => u.id === userId);
+    if (u) {
+      u.status = status;
+      this.saveLocalFallback(this.localData);
+    }
+    return u;
+  }
+
+  async getUserStats(userId) {
+    let orderCount = 0;
+    let totalSpent = 0;
+    if (this.isMongoConnected) {
+      try {
+        const orders = await Order.find({ userId }).lean();
+        orderCount = orders.length;
+        totalSpent = orders.filter(o => o.status === 'Completed').reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
+      } catch (e) {
+        console.error('[MongoDB] getUserStats error:', e.message);
+      }
+    } else {
+      const orders = this.localData.orders.filter(o => o.userId === userId);
+      orderCount = orders.length;
+      totalSpent = orders.filter(o => o.status === 'Completed').reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
+    }
+    return {
+      orderCount,
+      totalSpent: Number(totalSpent.toFixed(2))
+    };
+  }
+
+  // ==================== ADVANCED CATALOG OPERATIONS ====================
+  async toggleGameActive(gameId) {
+    const cleanId = String(gameId).trim().toLowerCase();
+    const existing = await this.getGame(cleanId);
+    if (!existing) return null;
+    const nextState = existing.isActive !== undefined ? !existing.isActive : false;
+
+    if (this.isMongoConnected) {
+      try {
+        const updated = await Game.findOneAndUpdate(
+          { id: cleanId },
+          { $set: { isActive: nextState, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        await this.logAuditEvent({
+          action: 'GAME_VISIBILITY_TOGGLE',
+          category: 'Catalog',
+          details: `Toggled game ${existing.name} (${cleanId}) visibility to ${nextState ? 'Active' : 'Inactive'}`,
+          metadata: { gameId: cleanId, isActive: nextState }
+        });
+        return updated;
+      } catch (e) {
+        console.error('[MongoDB] toggleGameActive error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const g = this.localData.games.find(g => g.id === cleanId);
+    if (g) {
+      g.isActive = nextState;
+      this.saveLocalFallback(this.localData);
+      return g;
+    }
+    return null;
+  }
+
+  async updatePackage(gameId, packageId, updateData) {
+    const cleanId = String(gameId).trim().toLowerCase();
+    const game = await this.getGame(cleanId);
+    if (!game) return null;
+
+    let found = false;
+    const updatedPackages = (game.packages || []).map(p => {
+      const pObj = typeof p.toObject === 'function' ? p.toObject() : { ...p };
+      if (pObj.id === packageId) {
+        found = true;
+        if (updateData.name) pObj.name = updateData.name.trim();
+        if (updateData.denom) pObj.denom = String(updateData.denom).trim();
+        if (updateData.amount !== undefined && updateData.amount !== null && !isNaN(Number(updateData.amount))) {
+          pObj.amount = Number(updateData.amount);
+        }
+        if (updateData.price !== undefined && updateData.price !== null && !isNaN(Number(updateData.price))) {
+          pObj.price = Math.max(0.01, parseFloat(Number(updateData.price).toFixed(2)));
+        }
+        const rawInput = updateData.rawPrice !== undefined && updateData.rawPrice !== null ? updateData.rawPrice : updateData.basePrice;
+        if (rawInput !== undefined && rawInput !== null && !isNaN(Number(rawInput))) {
+          const rawNum = normalizeRawRate(rawInput, 0.01);
+          pObj.rawPrice = rawNum;
+          pObj.basePrice = rawNum;
+          pObj.rawUpdatedAt = new Date();
+        }
+        if (updateData.profitPercent !== undefined && !isNaN(parseFloat(updateData.profitPercent))) {
+          pObj.profitPercent = parseFloat(updateData.profitPercent);
+        }
+        if (updateData.discount !== undefined) {
+          pObj.discount = updateData.discount ? String(updateData.discount).trim() : null;
+        }
+      }
+      return pObj;
+    });
+
+    if (!found) return null;
+
+    const newStartingPrice = Math.min(...updatedPackages.map(p => Number(p.price) || 0.99));
+
+    if (this.isMongoConnected) {
+      try {
+        const updated = await Game.findOneAndUpdate(
+          { id: cleanId },
+          { $set: { packages: updatedPackages, startingPrice: newStartingPrice, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        this.invalidateGameCache(cleanId);
+        await this.logAuditEvent({
+          action: 'PACKAGE_UPDATE',
+          category: 'Catalog',
+          details: `Updated package ${packageId} in ${game.name}`,
+          metadata: { gameId: cleanId, packageId, updateData }
+        });
+        return updated;
+      } catch (e) {
+        console.error('[MongoDB] updatePackage error:', e.message);
+      }
+    }
+
+    if (!this.localData.games) this.localData.games = [];
+    const idx = this.localData.games.findIndex(g => g.id === cleanId);
+    if (idx > -1) {
+      this.localData.games[idx].packages = updatedPackages;
+      this.localData.games[idx].startingPrice = newStartingPrice;
+      this.saveLocalFallback(this.localData);
+      return this.localData.games[idx];
+    }
+    return null;
+  }
+
+  // ==================== ADVANCED SETTINGS MANAGEMENT ====================
+  async getAllSettings() {
+    const defaults = {
+      storefront_announcement: {
+        active: false,
+        message: '⚡ Instant automated game top-ups 24/7. Lowest USDT wholesale rates guaranteed!',
+        type: 'info'
+      },
+      support_contacts: {
+        whatsapp: '+1 234 567 8900',
+        telegram: '@topupzone_official',
+        discord: 'https://discord.gg/1topupzone',
+        email: 'support@1topupzone.com'
+      },
+      manual_topup_config: {
+        enabled: true,
+        instructions: 'Send your Account ID & Username to the Admin via WhatsApp, Telegram, Discord, or a Support Ticket. Once payment is verified, the Admin will credit your wallet balance manually.'
+      },
+      deposit_addresses: {
+        trc20: '',
+        bep20: '',
+        polygon: ''
+      },
+      maintenance_mode: {
+        active: false,
+        message: '1Topupzone is performing scheduled high-speed server upgrades. Checkout will resume shortly.'
+      },
+      order_prefix: '1TOPUPZONE',
+      default_profit_margin: 15
+    };
+
+    const hiddenKeys = new Set(['admin_password', 'admin_password_hash', 'admin_password_salt']);
+
+    if (this.isMongoConnected) {
+      try {
+        const docs = await Setting.find({}).lean();
+        const settingsMap = { ...defaults };
+        docs.forEach(doc => {
+          if (doc.key && !hiddenKeys.has(doc.key) && doc.value !== undefined) {
+            settingsMap[doc.key] = doc.value;
+          }
+        });
+        return settingsMap;
+      } catch (e) {
+        console.error('[MongoDB] getAllSettings error:', e.message);
+      }
+    }
+
+    if (!this.localData.settings) this.localData.settings = defaults;
+    const localFiltered = { ...defaults };
+    for (const [k, v] of Object.entries(this.localData.settings)) {
+      if (!hiddenKeys.has(k)) localFiltered[k] = v;
+    }
+    return localFiltered;
+  }
+
+  async saveSettings(settingsObj) {
+    if (!settingsObj || typeof settingsObj !== 'object') return null;
+
+    if (this.isMongoConnected) {
+      try {
+        for (const [key, value] of Object.entries(settingsObj)) {
+          await Setting.findOneAndUpdate(
+            { key },
+            { $set: { value, updatedAt: new Date() } },
+            { upsert: true }
+          );
+        }
+        await this.logAuditEvent({
+          action: 'SETTINGS_UPDATE',
+          category: 'Settings',
+          details: `Updated platform settings: ${Object.keys(settingsObj).join(', ')}`,
+          metadata: settingsObj
+        });
+      } catch (e) {
+        console.error('[MongoDB] saveSettings error:', e.message);
+      }
+    }
+
+    if (!this.localData.settings) this.localData.settings = {};
+    Object.assign(this.localData.settings, settingsObj);
+    this.saveLocalFallback(this.localData);
+    return await this.getAllSettings();
+  }
+
+  // ==================== ADVANCED EXPORT & TELEMETRY ====================
+  async exportAllOrders({ status, search, limit = 1000 } = {}) {
+    if (this.isMongoConnected) {
+      try {
+        const query = {};
+        if (status && status !== 'all') {
+          query.status = new RegExp(`^${status}$`, 'i');
+        }
+        if (search) {
+          const sRegex = new RegExp(search, 'i');
+          query.$or = [
+            { orderId: sRegex },
+            { reference: sRegex },
+            { topixOrderId: sRegex },
+            { playerId: sRegex },
+            { ign: sRegex },
+            { gameName: sRegex }
+          ];
+        }
+        return await Order.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+      } catch (e) {
+        console.error('[MongoDB] exportAllOrders error:', e.message);
+      }
+    }
+    let orders = this.localData.orders || [];
+    if (status && status !== 'all') {
+      orders = orders.filter(o => (o.status || '').toLowerCase() === status.toLowerCase());
+    }
+    return orders.slice(0, limit);
+  }
+
+  async getSystemTelemetry() {
+    const memory = process.memoryUsage();
+    const uptimeSeconds = Math.floor(process.uptime());
+
+    let dbStats = {
+      isMongo: this.isMongoConnected,
+      status: this.isMongoConnected ? 'Connected (Atlas Cluster)' : 'Active (Local Fallback)',
+      host: 'cluster0.i0vfbca.mongodb.net',
+      database: '1topupzone_production'
+    };
+
+    let counts = {
+      totalOrders: 0,
+      completedOrders: 0,
+      processingOrders: 0,
+      failedOrders: 0,
+      totalRevenue: 0,
+      totalUsers: 0,
+      activeGames: 0
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        const [orders, users, games] = await Promise.all([
+          Order.find({}).lean(),
+          User.countDocuments({}),
+          Game.find({}).lean()
+        ]);
+        counts.totalOrders = orders.length;
+        counts.completedOrders = orders.filter(o => o.status === 'Completed').length;
+        counts.processingOrders = orders.filter(o => o.status === 'Processing').length;
+        counts.failedOrders = orders.filter(o => o.status === 'Failed').length;
+        counts.totalRevenue = orders.filter(o => o.status === 'Completed').reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
+        counts.totalUsers = users;
+        counts.activeGames = games.filter(g => g.isActive !== false).length;
+      } catch (e) {
+        console.error('[MongoDB] getSystemTelemetry counts error:', e.message);
+      }
+    } else {
+      const orders = this.localData.orders || [];
+      counts.totalOrders = orders.length;
+      counts.completedOrders = orders.filter(o => o.status === 'Completed').length;
+      counts.processingOrders = orders.filter(o => o.status === 'Processing').length;
+      counts.failedOrders = orders.filter(o => o.status === 'Failed').length;
+      counts.totalRevenue = orders.filter(o => o.status === 'Completed').reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
+      counts.totalUsers = (this.localData.users || []).length;
+      counts.activeGames = (this.localData.games || []).filter(g => g.isActive !== false).length;
+    }
+
+    counts.totalRevenue = Number(counts.totalRevenue.toFixed(2));
+
+    // 7-day Sales Analytics Trend
+    const salesTrend = await this.get7DaySalesAnalytics();
+
+    return {
+      system: {
+        nodeVersion: process.version,
+        platform: process.platform,
+        uptimeSeconds,
+        uptimeFormatted: `${Math.floor(uptimeSeconds / 3600)}h ${Math.floor((uptimeSeconds % 3600) / 60)}m ${uptimeSeconds % 60}s`,
+        memoryRssMb: Number((memory.rss / (1024 * 1024)).toFixed(1)),
+        heapUsedMb: Number((memory.heapUsed / (1024 * 1024)).toFixed(1)),
+        heapTotalMb: Number((memory.heapTotal / (1024 * 1024)).toFixed(1))
+      },
+      database: dbStats,
+      counts,
+      salesTrend
+    };
+  }
+
+  async get7DaySalesAnalytics() {
+    const days = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - i);
+      const dateStr = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric' });
+      days.push({ date: dateStr, label, revenue: 0, orders: 0, completed: 0 });
+    }
+
+    let allOrders = [];
+    if (this.isMongoConnected) {
+      try {
+        allOrders = await Order.find({}).sort({ createdAt: -1 }).limit(500).lean();
+      } catch (e) {}
+    } else {
+      allOrders = this.localData.orders || [];
+    }
+
+    allOrders.forEach(o => {
+      const oDate = new Date(o.createdAt).toISOString().slice(0, 10);
+      const bucket = days.find(d => d.date === oDate);
+      if (bucket) {
+        bucket.orders += 1;
+        if (o.status === 'Completed') {
+          bucket.completed += 1;
+          bucket.revenue = Number((bucket.revenue + (Number(o.amount) || 0)).toFixed(2));
+        }
+      }
+    });
+
+    return days;
+  }
+
+  async bulkUpdateOrderStatus(orderIds = [], newStatus, adminNote) {
+    if (!Array.isArray(orderIds) || orderIds.length === 0) return { count: 0 };
+    let count = 0;
+
+    if (this.isMongoConnected) {
+      try {
+        const res = await Order.updateMany(
+          { orderId: { $in: orderIds } },
+          { $set: { status: newStatus, adminNotes: adminNote, updatedAt: new Date() } }
+        );
+        count = res.modifiedCount || 0;
+        await this.logAuditEvent({
+          action: 'BULK_ORDER_STATUS_UPDATE',
+          category: 'Orders',
+          details: `Bulk updated ${count} orders to ${newStatus}`,
+          metadata: { orderIds, newStatus, adminNote }
+        });
+        return { count };
+      } catch (e) {
+        console.error('[MongoDB] bulkUpdateOrderStatus error:', e.message);
+      }
+    }
+
+    const orders = this.localData.orders || [];
+    orders.forEach(o => {
+      if (orderIds.includes(o.orderId)) {
+        o.status = newStatus;
+        if (adminNote) o.adminNotes = adminNote;
+        count++;
+      }
+    });
+    this.saveLocalFallback(this.localData);
+    return { count };
+  }
+
+  // ==================== PROMOTIONS & DISCOUNT COUPONS ====================
+  async getCoupons() {
+    if (this.isMongoConnected) {
+      try {
+        return await Coupon.find({}).sort({ createdAt: -1 }).lean();
+      } catch (e) {
+        console.error('[MongoDB] getCoupons error:', e.message);
+      }
+    }
+    return this.localData.coupons || [];
+  }
+
+  async createCoupon(data) {
+    const cleanCode = String(data.code || '').trim().toUpperCase();
+    if (!cleanCode) throw new Error('Coupon code is required');
+
+    const couponObj = {
+      code: cleanCode,
+      title: data.title || `${cleanCode} Promo Code`,
+      discountType: data.discountType === 'fixed' ? 'fixed' : 'percent',
+      discountValue: Math.max(0.1, Number(data.discountValue) || 5),
+      minSpend: Math.max(0, Number(data.minSpend) || 0),
+      maxDiscount: data.maxDiscount ? Number(data.maxDiscount) : null,
+      expiryDate: data.expiryDate || null,
+      usageLimit: Number(data.usageLimit) || 100,
+      usedCount: 0,
+      isActive: true,
+      createdAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      try {
+        const created = await Coupon.findOneAndUpdate(
+          { code: cleanCode },
+          { $set: couponObj },
+          { upsert: true, returnDocument: 'after' }
+        ).lean();
+        await this.logAuditEvent({
+          action: 'COUPON_CREATE',
+          category: 'Settings',
+          details: `Created promotional coupon code "${cleanCode}" (${couponObj.discountValue}${couponObj.discountType === 'percent' ? '%' : ' USDT'} OFF)`,
+          metadata: couponObj
+        });
+        return created;
+      } catch (e) {
+        console.error('[MongoDB] createCoupon error:', e.message);
+      }
+    }
+
+    if (!this.localData.coupons) this.localData.coupons = [];
+    const existingIdx = this.localData.coupons.findIndex(c => c.code === cleanCode);
+    if (existingIdx > -1) {
+      this.localData.coupons[existingIdx] = couponObj;
+    } else {
+      this.localData.coupons.push(couponObj);
+    }
+    this.saveLocalFallback(this.localData);
+    return couponObj;
+  }
+
+  async deleteCoupon(code) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (this.isMongoConnected) {
+      try {
+        await Coupon.deleteOne({ code: cleanCode });
+        await this.logAuditEvent({
+          action: 'COUPON_DELETE',
+          category: 'Settings',
+          details: `Deleted promotional coupon code "${cleanCode}"`,
+          metadata: { code: cleanCode }
+        });
+        return true;
+      } catch (e) {
+        console.error('[MongoDB] deleteCoupon error:', e.message);
+      }
+    }
+    if (this.localData.coupons) {
+      this.localData.coupons = this.localData.coupons.filter(c => c.code !== cleanCode);
+      this.saveLocalFallback(this.localData);
+    }
+    return true;
+  }
+
+  async toggleCoupon(code) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (this.isMongoConnected) {
+      try {
+        const c = await Coupon.findOne({ code: cleanCode });
+        if (c) {
+          c.isActive = !c.isActive;
+          await c.save();
+          return c.toObject();
+        }
+      } catch (e) {
+        console.error('[MongoDB] toggleCoupon error:', e.message);
+      }
+    }
+    if (this.localData.coupons) {
+      const c = this.localData.coupons.find(x => x.code === cleanCode);
+      if (c) {
+        c.isActive = !c.isActive;
+        this.saveLocalFallback(this.localData);
+        return c;
+      }
+    }
+    return null;
+  }
+
+  async validateCoupon(code, orderAmount = 0) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    let coupon = null;
+    if (this.isMongoConnected) {
+      try {
+        coupon = await Coupon.findOne({ code: cleanCode, isActive: true }).lean();
+      } catch (e) {}
+    } else {
+      coupon = (this.localData.coupons || []).find(c => c.code === cleanCode && c.isActive);
+    }
+
+    if (!coupon) {
+      return { valid: false, error: 'Invalid or expired promotional code' };
+    }
+
+    if (coupon.expiryDate) {
+      const expStr = String(coupon.expiryDate);
+      const expDate = expStr.length === 10 ? new Date(`${expStr}T23:59:59.999Z`) : new Date(expStr);
+      if (!isNaN(expDate.getTime()) && expDate < new Date()) {
+        return { valid: false, error: 'This coupon code has expired' };
+      }
+    }
+
+    if (coupon.usageLimit && coupon.usedCount >= coupon.usageLimit) {
+      return { valid: false, error: 'Coupon usage limit has been reached' };
+    }
+
+    if (coupon.minSpend && orderAmount < coupon.minSpend) {
+      return { valid: false, error: `Minimum order amount of ${coupon.minSpend} USDT required for this coupon` };
+    }
+
+    let discountAmount = 0;
+    if (coupon.discountType === 'percent') {
+      discountAmount = Number(((orderAmount * coupon.discountValue) / 100).toFixed(2));
+      if (coupon.maxDiscount && discountAmount > coupon.maxDiscount) {
+        discountAmount = coupon.maxDiscount;
+      }
+    } else {
+      discountAmount = Math.min(orderAmount, coupon.discountValue);
+    }
+
+    return {
+      valid: true,
+      code: coupon.code,
+      title: coupon.title,
+      discountAmount,
+      finalAmount: Number(Math.max(0.01, orderAmount - discountAmount).toFixed(2))
+    };
+  }
+
+  async incrementCouponUsage(code) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) return;
+    if (this.isMongoConnected) {
+      try {
+        await Coupon.updateOne({ code: cleanCode }, { $inc: { usedCount: 1 } });
+        return;
+      } catch (e) {}
+    }
+    if (this.localData.coupons) {
+      const c = this.localData.coupons.find(x => x.code === cleanCode);
+      if (c) {
+        c.usedCount = (c.usedCount || 0) + 1;
+        this.saveLocalFallback(this.localData);
+      }
+    }
+  }
+
+  // ==================== USDT DEPOSIT VERIFICATION QUEUE ====================
+  async createDepositRequest({ userId, username, amount, network, txHash, senderAddress }) {
+    const cleanTx = String(txHash || '').trim();
+    const numAmt = parseFloat(Number(amount).toFixed(2));
+    if (!userId) throw new Error('User authentication required');
+    if (isNaN(numAmt) || numAmt < 1 || numAmt > 50000) throw new Error('Deposit amount must be between 1 and 50,000 USDT');
+    if (!cleanTx || cleanTx.length < 10) throw new Error('Please enter a valid blockchain Transaction Hash / TxID');
+
+    const depositObj = {
+      id: `DEP-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`,
+      userId,
+      username: username || '',
+      amount: numAmt,
+      network: String(network || 'USDT (TRC20)').trim(),
+      txHash: cleanTx,
+      senderAddress: String(senderAddress || '').trim(),
+      status: 'Pending',
+      adminNote: '',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      const dup = await DepositRequest.findOne({ txHash: cleanTx }).lean();
+      if (dup) throw new Error('This Transaction Hash (TxID) has already been submitted');
+      const created = await DepositRequest.create(depositObj);
+      await this.insertTransaction({
+        id: `TX-${depositObj.id}`,
+        userId,
+        type: 'Credit',
+        title: `${depositObj.network} Deposit (Pending Verification)`,
+        amount: numAmt,
+        currency: 'USDT',
+        status: 'Pending'
+      });
+      await this.logAuditEvent({
+        action: 'DEPOSIT_SUBMIT',
+        category: 'Wallets',
+        actor: username || userId,
+        details: `Customer ${userId} submitted ${numAmt} USDT deposit request (${depositObj.network})`,
+        metadata: { depositId: depositObj.id, txHash: cleanTx }
+      });
+      return created.toObject();
+    }
+
+    if (!this.localData.deposit_requests) this.localData.deposit_requests = [];
+    if (this.localData.deposit_requests.some(d => d.txHash === cleanTx)) {
+      throw new Error('This Transaction Hash (TxID) has already been submitted');
+    }
+    this.localData.deposit_requests.unshift({ ...depositObj, createdAt: depositObj.createdAt.toISOString(), updatedAt: depositObj.updatedAt.toISOString() });
+    await this.insertTransaction({
+      id: `TX-${depositObj.id}`,
+      userId,
+      type: 'Credit',
+      title: `${depositObj.network} Deposit (Pending Verification)`,
+      amount: numAmt,
+      currency: 'USDT',
+      status: 'Pending'
+    });
+    this.saveLocalFallback(this.localData);
+    return depositObj;
+  }
+
+  async getDepositRequests({ status, userId, limit = 100 } = {}) {
+    if (this.isMongoConnected) {
+      const query = {};
+      if (status && status !== 'all') query.status = status;
+      if (userId) query.userId = userId;
+      return await DepositRequest.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+    }
+    let list = this.localData.deposit_requests || [];
+    if (userId) list = list.filter(d => d.userId === userId);
+    if (status && status !== 'all') list = list.filter(d => d.status === status);
+    return list.slice(0, limit);
+  }
+
+  async approveDepositRequest(depositId, adminNote = '') {
+    let dep = null;
+    if (this.isMongoConnected) {
+      dep = await DepositRequest.findOneAndUpdate(
+        { id: depositId, status: 'Pending' },
+        { $set: { status: 'Approved', adminNote, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!dep) return null;
+      await Transaction.updateOne(
+        { id: `TX-${dep.id}` },
+        { $set: { status: 'Completed', title: `${dep.network} Deposit Approved` } }
+      );
+    } else {
+      dep = (this.localData.deposit_requests || []).find(d => d.id === depositId && d.status === 'Pending');
+      if (!dep) return null;
+      dep.status = 'Approved';
+      dep.adminNote = adminNote;
+      dep.updatedAt = new Date().toISOString();
+      const tx = (this.localData.transactions || []).find(t => t.id === `TX-${dep.id}`);
+      if (tx) {
+        tx.status = 'Completed';
+        tx.title = `${dep.network} Deposit Approved`;
+      }
+      this.saveLocalFallback(this.localData);
+    }
+
+    const updatedUser = await this.atomicCreditBalance(dep.userId, dep.amount);
+    await this.logAuditEvent({
+      action: 'DEPOSIT_APPROVED',
+      category: 'Wallets',
+      details: `Approved deposit ${dep.id}: +${dep.amount} USDT credited to ${dep.userId}`,
+      metadata: { depositId: dep.id, userId: dep.userId, amount: dep.amount, txHash: dep.txHash }
+    });
+    return { deposit: dep, user: updatedUser };
+  }
+
+  async rejectDepositRequest(depositId, adminNote = 'TxID could not be verified on-chain') {
+    let dep = null;
+    if (this.isMongoConnected) {
+      dep = await DepositRequest.findOneAndUpdate(
+        { id: depositId, status: 'Pending' },
+        { $set: { status: 'Rejected', adminNote, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (!dep) return null;
+      await Transaction.updateOne(
+        { id: `TX-${dep.id}` },
+        { $set: { status: 'Failed', title: `${dep.network} Deposit Rejected` } }
+      );
+    } else {
+      dep = (this.localData.deposit_requests || []).find(d => d.id === depositId && d.status === 'Pending');
+      if (!dep) return null;
+      dep.status = 'Rejected';
+      dep.adminNote = adminNote;
+      dep.updatedAt = new Date().toISOString();
+      const tx = (this.localData.transactions || []).find(t => t.id === `TX-${dep.id}`);
+      if (tx) {
+        tx.status = 'Failed';
+        tx.title = `${dep.network} Deposit Rejected`;
+      }
+      this.saveLocalFallback(this.localData);
+    }
+
+    await this.logAuditEvent({
+      action: 'DEPOSIT_REJECTED',
+      category: 'Wallets',
+      details: `Rejected deposit ${dep.id} (${dep.amount} USDT) for ${dep.userId}: ${adminNote}`,
+      metadata: { depositId: dep.id, userId: dep.userId }
+    });
+    return dep;
+  }
+
+  // ==================== SUPPORT TICKETS & CONTACT MESSAGES ====================
+  async createTicket({ userId = null, name = '', email = '', subject, category = 'General Inquiry', message }) {
+    const cleanSubject = String(subject || '').trim();
+    const cleanMsg = String(message || '').trim();
+    if (!cleanSubject || !cleanMsg) throw new Error('Subject and message are required');
+
+    const ticket = {
+      id: `TKT-${Math.floor(10000 + Math.random() * 90000)}`,
+      userId,
+      name: String(name || '').trim(),
+      email: String(email || '').trim(),
+      subject: cleanSubject,
+      category: String(category || 'General Inquiry').trim(),
+      message: cleanMsg,
+      status: 'Open',
+      adminReply: '',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      const created = await SupportTicket.create(ticket);
+      return created.toObject();
+    }
+    if (!this.localData.support_tickets) this.localData.support_tickets = [];
+    this.localData.support_tickets.unshift({ ...ticket, createdAt: ticket.createdAt.toISOString(), updatedAt: ticket.updatedAt.toISOString() });
+    this.saveLocalFallback(this.localData);
+    return ticket;
+  }
+
+  async getTickets({ userId = null, status = 'all', limit = 100 } = {}) {
+    if (this.isMongoConnected) {
+      const query = {};
+      if (userId) query.userId = userId;
+      if (status && status !== 'all') query.status = status;
+      return await SupportTicket.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+    }
+    let list = this.localData.support_tickets || [];
+    if (userId) list = list.filter(t => t.userId === userId);
+    if (status && status !== 'all') list = list.filter(t => t.status === status);
+    return list.slice(0, limit);
+  }
+
+  async replyTicket(ticketId, adminReply, status = 'Resolved') {
+    const cleanReply = String(adminReply || '').trim();
+    if (this.isMongoConnected) {
+      const updated = await SupportTicket.findOneAndUpdate(
+        { id: ticketId },
+        { $set: { adminReply: cleanReply, status, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      ).lean();
+      if (updated) {
+        await this.logAuditEvent({
+          action: 'TICKET_REPLY',
+          category: 'Users',
+          details: `Replied to support ticket ${ticketId} (${status})`,
+          metadata: { ticketId, status }
+        });
+      }
+      return updated;
+    }
+    const t = (this.localData.support_tickets || []).find(x => x.id === ticketId);
+    if (t) {
+      t.adminReply = cleanReply;
+      t.status = status;
+      t.updatedAt = new Date().toISOString();
+      this.saveLocalFallback(this.localData);
+    }
+    return t || null;
+  }
+}
+
+function normalizeRawRate(val, fallback = 0.99) {
+  const num = Number(val);
+  if (Number.isFinite(num) && num > 0) {
+    return Math.max(0.0001, Number(num.toFixed(4)));
+  }
+  const fb = Number(fallback);
+  return (Number.isFinite(fb) && fb > 0) ? Math.max(0.0001, Number(fb.toFixed(4))) : 0.99;
+}
+
+function computeRetailFromRaw(rawPrice, profitPercent = 0) {
+  const raw = normalizeRawRate(rawPrice, 0.99);
+  const margin = Number.isFinite(Number(profitPercent)) ? Number(profitPercent) : 0;
+  return Math.max(0.01, Number((raw * (1 + margin / 100)).toFixed(2)));
+}
+
+function resolvePackageRawPrice(p) {
+  if (!p) return 0.99;
+  if (p.rawPrice !== undefined && p.rawPrice !== null && Number(p.rawPrice) > 0) {
+    return normalizeRawRate(p.rawPrice);
+  }
+  if (p.basePrice !== undefined && p.basePrice !== null && Number(p.basePrice) > 0) {
+    return normalizeRawRate(p.basePrice);
+  }
+  return normalizeRawRate(p.price, 0.99);
+}
+
+// Wholesale denomination matching utility
+function findWholesaleMatch(p, wholesalePricelist) {
+  if (!wholesalePricelist || typeof wholesalePricelist !== 'object') return null;
+
+  const IGNORED_KEYS = new Set(['code', 'status', 'message', 'error', 'detail', 'success']);
+  const toValidPrice = (k, v) => {
+    if (IGNORED_KEYS.has(String(k).trim().toLowerCase())) return null;
+    const n = Number(v);
+    return (Number.isFinite(n) && n > 0) ? n : null;
+  };
+
+  const denom = p.denom ? String(p.denom).trim() : '';
+  const amountStr = p.amount !== undefined && p.amount !== null ? String(p.amount).trim() : '';
+  const name = p.name ? String(p.name).trim() : '';
+
+  // 1. Direct match on denom, amount, or name
+  for (const key of [denom, amountStr, name]) {
+    if (key && wholesalePricelist[key] !== undefined) {
+      const val = toValidPrice(key, wholesalePricelist[key]);
+      if (val !== null) return { key, basePrice: val, rawPrice: val };
+    }
+  }
+
+  // 2. Case-insensitive lookup
+  const denomLower = denom.toLowerCase();
+  const nameLower = name.toLowerCase();
+  const entries = Object.entries(wholesalePricelist);
+
+  for (const [key, rawVal] of entries) {
+    const val = toValidPrice(key, rawVal);
+    if (val === null) continue;
+    const keyTrim = String(key).trim();
+    const keyLower = keyTrim.toLowerCase();
+    if (keyLower === denomLower || keyLower === nameLower || (amountStr && keyLower === amountStr.toLowerCase())) {
+      return { key: keyTrim, basePrice: val, rawPrice: val };
+    }
+  }
+
+  // 3. Substring / digits match (e.g. key "300 Robux" vs amount "300", or key "60" vs "60 UC")
+  for (const [key, rawVal] of entries) {
+    const val = toValidPrice(key, rawVal);
+    if (val === null) continue;
+    const keyTrim = String(key).trim();
+    const keyLower = keyTrim.toLowerCase();
+    if (amountStr && (keyLower.startsWith(amountStr + ' ') || keyLower.startsWith(amountStr + 'x') || keyLower === amountStr)) {
+      return { key: keyTrim, basePrice: val, rawPrice: val };
+    }
+    if (denomLower && (keyLower.startsWith(denomLower + ' ') || denomLower.startsWith(keyLower + ' '))) {
+      return { key: keyTrim, basePrice: val, rawPrice: val };
+    }
+  }
+
+  return null;
+}
+
+const db = new DatabaseManager();
+db.findWholesaleMatch = findWholesaleMatch;
+db.normalizeRawRate = normalizeRawRate;
+db.computeRetailFromRaw = computeRetailFromRaw;
+db.resolvePackageRawPrice = resolvePackageRawPrice;
+db.hashSecret = hashSecret;
+db.verifySecret = verifySecret;
+
+module.exports = db;

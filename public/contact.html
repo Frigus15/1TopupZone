@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Contact Us | 1Topupzone</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="site-header-container">
+    <div class="site-navbar">
+      <div class="nav-left">
+        <button class="mobile-hamburger-btn" id="mobileMenuToggle" aria-label="Open menu">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+        <a href="index.html" class="brand-link">
+          <div class="brand-logo-badge neu-convex"><span class="brand-gaming-icon">⚡</span></div>
+          <span class="brand-title">1Topup<span class="pink-text">zone</span></span>
+        </a>
+      </div>
+      <nav class="nav-middle">
+        <a href="index.html" class="nav-tab-link"><span class="nav-link-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="nav-tab-link"><span class="nav-link-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="nav-tab-link"><span class="nav-link-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="nav-tab-link"><span class="nav-link-icon">📊</span><span>Dashboard</span></a>
+      </nav>
+      <div class="nav-right">
+        <div class="header-balance-pill neu-convex" id="headerWalletPill" title="Open Wallet">
+          <span class="wallet-icon">💳</span>
+          <span class="wallet-amt" id="headerBalance">0.00 USDT</span>
+          <span class="wallet-add-icon">+</span>
+        </div>
+        <a href="dashboard.html" class="nav-profile-btn neu-convex" style="text-decoration:none;">
+          <div class="profile-avatar-mini neu-pressed"><span>👤</span></div>
+          <span class="profile-label">Sign In</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer-overlay hidden" id="mobileDrawer">
+    <div class="mobile-drawer-content neu-convex">
+      <div class="drawer-header borderless-drawer-header">
+        <span class="drawer-huge-brand">1topup<span class="pink-text">zone</span></span>
+        <button class="modal-close-btn small-close borderless-close" id="closeMobileDrawer" aria-label="Close menu">✕</button>
+      </div>
+      <nav class="drawer-nav-list clean-drawer-nav">
+        <a href="index.html" class="drawer-nav-item"><span class="nav-item-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="drawer-nav-item"><span class="nav-item-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="drawer-nav-item"><span class="nav-item-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="drawer-nav-item"><span class="nav-item-icon">📊</span><span>Dashboard</span></a>
+        <a href="wallet.html" class="drawer-nav-item"><span class="nav-item-icon">💳</span><span>Wallet</span></a>
+        <a href="queries.html" class="drawer-nav-item"><span class="nav-item-icon">💬</span><span>My Queries</span></a>
+        <a href="track-order.html" class="drawer-nav-item"><span class="nav-item-icon">🔍</span><span>Track Order</span></a>
+        <a href="contact.html" class="drawer-nav-item active"><span class="nav-item-icon">🎧</span><span>Contact Us</span></a>
+        <a href="about.html" class="drawer-nav-item"><span class="nav-item-icon">ℹ️</span><span>About Us</span></a>
+        <button class="drawer-nav-item signout-nav-item" id="drawerNavSignout"><span class="nav-item-icon">🚪</span><span>Sign Out</span></button>
+      </nav>
+    </div>
+  </div>
+
+  <main class="subpage-shell">
+    <div class="page-header-card">
+      <div>
+        <h1>🎧 Contact Us</h1>
+        <p>Our dedicated gaming support team is available 24/7/365 to resolve any order or USDT top-up inquiry.</p>
+      </div>
+    </div>
+
+    <div class="subpage-grid-2">
+      <div class="page-card">
+        <h2>Direct Support Channels</h2>
+        <div id="supportChannelsList" style="display:flex; flex-direction:column; gap:0.85rem; margin-top:0.75rem;">
+          <div class="contact-channel-card">
+            <span class="contact-icon">💬</span>
+            <div>
+              <div class="contact-title">Telegram Live Support</div>
+              <div class="contact-desc" id="contactTelegramVal">Loading support channel...</div>
+            </div>
+          </div>
+          <div class="contact-channel-card">
+            <span class="contact-icon">📱</span>
+            <div>
+              <div class="contact-title">WhatsApp Desk</div>
+              <div class="contact-desc" id="contactWhatsappVal">Loading WhatsApp support...</div>
+            </div>
+          </div>
+          <div class="contact-channel-card">
+            <span class="contact-icon">✉️</span>
+            <div>
+              <div class="contact-title">Official Email</div>
+              <div class="contact-desc" id="contactEmailVal">support@1topupzone.com</div>
+            </div>
+          </div>
+          <div class="contact-channel-card">
+            <span class="contact-icon">🎮</span>
+            <div>
+              <div class="contact-title">Discord Community</div>
+              <div class="contact-desc" id="contactDiscordVal">discord.gg/1topupzone</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-card">
+        <h2>Send a Message</h2>
+        <form id="contactForm" class="subpage-form">
+          <div>
+            <label for="cName">Your Name / Gamer Tag</label>
+            <input type="text" id="cName" class="subpage-input" placeholder="e.g. Alex" required />
+          </div>
+          <div>
+            <label for="cEmail">Email Address</label>
+            <input type="email" id="cEmail" class="subpage-input" placeholder="alex@gmail.com" required />
+          </div>
+          <div>
+            <label for="cMsg">Message</label>
+            <textarea id="cMsg" rows="4" class="subpage-textarea" placeholder="How can we assist you today?" required></textarea>
+          </div>
+          <button type="submit" class="neu-btn pink-btn" style="padding:0.75rem 1.5rem; align-self:flex-start;">Send Message</button>
+        </form>
+      </div>
+    </div>
+
+    <footer class="clean-site-footer">
+      <div class="footer-legal-links">
+        <a href="terms.html" class="footer-link-btn" style="text-decoration:none;">Terms & Conditions</a>
+        <span class="footer-sep">•</span>
+        <a href="refund-policy.html" class="footer-link-btn" style="text-decoration:none;">Refund & Return Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="privacy-policy.html" class="footer-link-btn" style="text-decoration:none;">Privacy Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="contact.html" class="footer-link-btn" style="text-decoration:none;">Contact Us</a>
+      </div>
+      <p class="footer-copyright">© 2026 1Topupzone. All payments processed in USDT. Instant Gaming Recharge Platform.</p>
+    </footer>
+  </main>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="common.js"></script>
+  <script>
+    (async () => {
+      try {
+        const res = await fetch('/api/settings/public');
+        const data = await res.json();
+        if (data && data.support) {
+          const s = data.support;
+          if (s.telegram) document.getElementById('contactTelegramVal').textContent = s.telegram;
+          if (s.whatsapp) document.getElementById('contactWhatsappVal').textContent = s.whatsapp;
+          if (s.email) document.getElementById('contactEmailVal').textContent = s.email;
+          if (s.discord) document.getElementById('contactDiscordVal').textContent = s.discord;
+        }
+      } catch (e) {}
+    })();
+
+    document.getElementById('contactForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('cName').value.trim();
+      const email = document.getElementById('cEmail').value.trim();
+      const message = document.getElementById('cMsg').value.trim();
+      try {
+        const res = await fetch('/api/tickets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            email,
+            subject: `Contact Form: ${name}`,
+            category: 'General Inquiry',
+            message
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          e.target.reset();
+          window.showToast(data.message || 'Message received! Our support team will respond shortly.', 'pink');
+        } else {
+          window.showToast(data.error || 'Could not send message', 'error');
+        }
+      } catch (err) {
+        window.showToast('Network error sending message', 'error');
+      }
+    });
+  </script>
+</body>
+</html>
+

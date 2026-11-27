@@ -1,0 +1,19 @@
+# Environment & Secrets (NEVER commit .env)
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Local fallback runtime data & temp files
+data/db.json
+data/db.tmp
+scratch/
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+.vscode/
+

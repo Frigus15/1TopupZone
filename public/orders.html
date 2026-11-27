@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My Orders | 1Topupzone</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="site-header-container">
+    <div class="site-navbar">
+      <div class="nav-left">
+        <button class="mobile-hamburger-btn" id="mobileMenuToggle" aria-label="Open menu">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+        <a href="index.html" class="brand-link">
+          <div class="brand-logo-badge neu-convex"><span class="brand-gaming-icon">⚡</span></div>
+          <span class="brand-title">1Topup<span class="pink-text">zone</span></span>
+        </a>
+      </div>
+      <nav class="nav-middle">
+        <a href="index.html" class="nav-tab-link"><span class="nav-link-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="nav-tab-link"><span class="nav-link-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="nav-tab-link active"><span class="nav-link-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="nav-tab-link"><span class="nav-link-icon">📊</span><span>Dashboard</span></a>
+      </nav>
+      <div class="nav-right">
+        <div class="header-balance-pill neu-convex" id="headerWalletPill" title="Open Wallet">
+          <span class="wallet-icon">💳</span>
+          <span class="wallet-amt" id="headerBalance">0.00 USDT</span>
+          <span class="wallet-add-icon">+</span>
+        </div>
+        <a href="dashboard.html" class="nav-profile-btn neu-convex" style="text-decoration:none;">
+          <div class="profile-avatar-mini neu-pressed"><span>👤</span></div>
+          <span class="profile-label">Sign In</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer-overlay hidden" id="mobileDrawer">
+    <div class="mobile-drawer-content neu-convex">
+      <div class="drawer-header borderless-drawer-header">
+        <span class="drawer-huge-brand">1topup<span class="pink-text">zone</span></span>
+        <button class="modal-close-btn small-close borderless-close" id="closeMobileDrawer" aria-label="Close menu">✕</button>
+      </div>
+      <nav class="drawer-nav-list clean-drawer-nav">
+        <a href="index.html" class="drawer-nav-item"><span class="nav-item-icon">🏠</span><span>Home</span></a>
+        <a href="index.html#gamesSection" class="drawer-nav-item"><span class="nav-item-icon">🎮</span><span>Games</span></a>
+        <a href="orders.html" class="drawer-nav-item active"><span class="nav-item-icon">📦</span><span>Orders</span></a>
+        <a href="dashboard.html" class="drawer-nav-item"><span class="nav-item-icon">📊</span><span>Dashboard</span></a>
+        <a href="wallet.html" class="drawer-nav-item"><span class="nav-item-icon">💳</span><span>Wallet</span></a>
+        <a href="queries.html" class="drawer-nav-item"><span class="nav-item-icon">💬</span><span>My Queries</span></a>
+        <a href="track-order.html" class="drawer-nav-item"><span class="nav-item-icon">🔍</span><span>Track Order</span></a>
+        <a href="contact.html" class="drawer-nav-item"><span class="nav-item-icon">🎧</span><span>Contact Us</span></a>
+        <a href="about.html" class="drawer-nav-item"><span class="nav-item-icon">ℹ️</span><span>About Us</span></a>
+        <button class="drawer-nav-item signout-nav-item" id="drawerNavSignout"><span class="nav-item-icon">🚪</span><span>Sign Out</span></button>
+      </nav>
+    </div>
+  </div>
+
+  <main class="subpage-shell">
+    <div class="page-header-card">
+      <div>
+        <h1>📦 My Orders</h1>
+        <p>View all your recent instant USDT game top-up orders and delivery receipts.</p>
+      </div>
+      <a href="track-order.html" class="neu-btn pink-btn" style="text-decoration:none; padding: 0.7rem 1.25rem;">🔍 Track Specific Order</a>
+    </div>
+
+    <div class="page-card">
+      <h2>Recent Top-Up History</h2>
+      <div class="orders-list-wrap" id="ordersListContainer">
+        <div style="text-align:center; padding:1.5rem; color:var(--text-muted);">Loading your orders...</div>
+      </div>
+    </div>
+
+    <footer class="clean-site-footer">
+      <div class="footer-legal-links">
+        <a href="terms.html" class="footer-link-btn" style="text-decoration:none;">Terms &amp; Conditions</a>
+        <span class="footer-sep">•</span>
+        <a href="refund-policy.html" class="footer-link-btn" style="text-decoration:none;">Refund &amp; Return Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="privacy-policy.html" class="footer-link-btn" style="text-decoration:none;">Privacy Policy</a>
+        <span class="footer-sep">•</span>
+        <a href="contact.html" class="footer-link-btn" style="text-decoration:none;">Contact Us</a>
+      </div>
+      <p class="footer-copyright">© 2026 1Topupzone. All payments processed in USDT. Instant Gaming Recharge Platform.</p>
+    </footer>
+  </main>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="common.js"></script>
+  <script>
+    async function loadMyOrders() {
+      const wrap = document.getElementById('ordersListContainer');
+      try {
+        const res = await fetch('/api/orders');
+        if (res.status === 401) {
+          wrap.innerHTML = `
+            <div style="text-align:center; padding:2rem;">
+              <p style="color:var(--text-muted); margin-bottom:0.85rem;">Sign in to view your personal top-up orders &amp; receipts.</p>
+              <button type="button" class="neu-btn pink-btn" onclick="openCustomerAuthModal('login')" style="padding:0.65rem 1.4rem;">⚡ Sign In</button>
+            </div>`;
+          return;
+        }
+        const data = await res.json();
+        if (data && data.success && Array.isArray(data.orders) && data.orders.length > 0) {
+          const esc = window.escapeHtml;
+          wrap.innerHTML = data.orders.map(o => `
+            <div class="order-row-card" style="cursor:pointer;" onclick="window.location.href='track-order.html?orderId=${encodeURIComponent(o.orderId)}'">
+              <div>
+                <strong style="color:var(--forest-green);">${esc(o.orderId)} • ${esc(o.gameName)} (${esc(o.packageTitle)})</strong>
+                <div style="font-size:0.8rem; color:var(--text-muted); margin-top:4px;">
+                  Player ID: ${esc(o.playerId)} • IGN: ${esc(o.ign || 'Player')} • Speed: ${esc(o.apiLatency || '0.9s')}
+                </div>
+                ${o.voucher ? `<div style="font-size:0.78rem; color:var(--hot-pink); font-weight:700; margin-top:3px; font-family:monospace;">🎟️ PIN: ${esc(o.voucher)}</div>` : ''}
+              </div>
+              <div style="display:flex; align-items:center; gap:1rem;">
+                <strong style="color:var(--forest-green);">${Number(o.amount).toFixed(2)} USDT</strong>
+                <span class="order-status-pill">${esc(o.status)}</span>
+              </div>
+            </div>
+          `).join('');
+        } else {
+          wrap.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted);">You have not placed any top-up orders yet.</div>';
+        }
+      } catch (e) {
+        wrap.innerHTML = '<div style="text-align:center; padding:1.5rem; color:#DC2626;">Could not load orders.</div>';
+      }
+    }
+    window.onCustomerAuthChanged = () => loadMyOrders();
+    loadMyOrders();
+  </script>
+</body>
+</html>
+

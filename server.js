@@ -1,0 +1,3439 @@
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const https = require('https');
+const http = require('http');
+
+// Load environment variables from .env if present
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  const envContent = fs.readFileSync(envPath, 'utf8');
+  envContent.split('\n').forEach(line => {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('#')) {
+      const idx = trimmed.indexOf('=');
+      if (idx > -1) {
+        const key = trimmed.substring(0, idx).trim();
+        const val = trimmed.substring(idx + 1).trim();
+        if (!process.env[key]) {
+          process.env[key] = val.replace(/^["']|["']$/g, '');
+        }
+      }
+    }
+  });
+}
+
+const db = require('./data/db');
+
+// Topix Reseller API Configuration
+const TOPIX_CONFIG = {
+  baseUrl: process.env.TOPIX_BASE_URL || 'https://api.topix.one',
+  apiKey: process.env.TOPIX_API_KEY || '',
+  domain: process.env.TOPIX_DOMAIN || 'https://1topupzone.com',
+  webhookSecret: process.env.TOPIX_WEBHOOK_SECRET || '',
+  prefix: process.env.TOPIX_PREFIX || '1TOPUPZONE'
+};
+
+// Admin Credentials & Email Allowlist
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || (IS_PRODUCTION ? '' : 'admin1topup');
+
+function getAllowedAdminEmails() {
+  return new Set(
+    String(process.env.ADMIN_EMAIL || '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function isAuthorizedAdminEmail(email) {
+  if (!email) return false;
+  const allowed = getAllowedAdminEmails();
+  if (allowed.size === 0) return false;
+  return allowed.has(String(email).trim().toLowerCase());
+}
+
+function timingSafeCompareText(a, b) {
+  if (!a || !b) return false;
+  const hashA = crypto.createHash('sha256').update(String(a)).digest();
+  const hashB = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+async function verifyAdminCredential(inputPassword) {
+  if (!inputPassword) return false;
+  await db.ensureReady();
+  const savedHash = await db.getSetting('admin_password_hash');
+  const savedSalt = await db.getSetting('admin_password_salt');
+  if (savedHash && savedSalt) {
+    return db.verifySecret(inputPassword, savedHash, savedSalt);
+  }
+  const legacySaved = await db.getSetting('admin_password');
+  if (legacySaved && typeof legacySaved === 'string' && legacySaved.length >= 6) {
+    if (timingSafeCompareText(inputPassword, legacySaved)) {
+      // Auto-upgrade legacy plaintext DB setting to salted scrypt hash
+      const { salt, hash } = db.hashSecret(legacySaved);
+      await db.setSetting('admin_password_hash', hash);
+      await db.setSetting('admin_password_salt', salt);
+      await db.setSetting('admin_password', null);
+      return true;
+    }
+    return false;
+  }
+  return timingSafeCompareText(inputPassword, ADMIN_PASSWORD);
+}
+
+// Map internal game IDs to Topix game codes
+const TOPIX_GAME_MAP = {
+  freefire: 'freefire_bd',
+  pubg: 'pubgm',
+  mlbb: 'mlbb',
+  hok: 'hok',
+  bloodstrike: 'bloodstrike',
+  fcmobile: 'eafcmobile_sg',
+  valorant: 'valorant_sg',
+  genshin: 'genshin_un'
+};
+
+// Order ID Generator: 1TOPUPZONE + 7 numbers + 3 uppercase characters (e.g. 1TOPUPZONE2381683MSN)
+function generate1TopupZoneOrderId() {
+  const digits = Math.floor(1000000 + Math.random() * 9000000);
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 3; i++) {
+    suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return `1TOPUPZONE${digits}${suffix}`;
+}
+
+function generateTopixReference() {
+  return generate1TopupZoneOrderId();
+}
+
+// Customer-facing order sanitizer (100% white-label: removes supplier & gateway internal identifiers)
+function sanitizeOrderForCustomer(order) {
+  if (!order) return order;
+  const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+  delete obj.topixOrderId;
+  delete obj.topixStatus;
+  delete obj.userId;
+  delete obj.__v;
+  delete obj._id;
+  return obj;
+}
+
+// Persistent HTTP/HTTPS connection pools for Topix API (eliminates cold TCP/TLS handshake per verify)
+const topixHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 25, keepAliveMsecs: 30000 });
+const topixHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 25, keepAliveMsecs: 30000 });
+
+// Topix API Helper (Direct Server POST JSON over HTTPS with keep-alive + timeout)
+function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+
+    try {
+      const body = Object.fromEntries(Object.entries(payload).filter(([, v]) => v !== null && v !== undefined));
+      if (withKey && TOPIX_CONFIG.apiKey) {
+        body.api_key = TOPIX_CONFIG.apiKey;
+      }
+      const data = JSON.stringify(body);
+      const targetUrl = new URL(`${TOPIX_CONFIG.baseUrl}${endpoint}`);
+      const isHttps = targetUrl.protocol === 'https:';
+      const client = isHttps ? https : http;
+
+      const req = client.request(targetUrl, {
+        method: 'POST',
+        agent: isHttps ? topixHttpsAgent : topixHttpAgent,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(data),
+          'Origin': TOPIX_CONFIG.domain,
+          'User-Agent': '1Topupzone-Server-Gateway/2.0'
+        }
+      }, (res) => {
+        let raw = '';
+        res.on('data', chunk => { raw += chunk; });
+        res.on('end', () => {
+          try {
+            finish(JSON.parse(raw));
+          } catch (e) {
+            finish({ code: res.statusCode, message: raw });
+          }
+        });
+      });
+
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(new Error(`Topix gateway timed out after ${timeoutMs}ms`));
+        finish({ code: 504, message: 'Verification gateway timed out. Please try again.' });
+      });
+
+      req.on('error', (err) => {
+        finish({ code: 500, message: err.message });
+      });
+
+      req.write(data);
+      req.end();
+    } catch (e) {
+      finish({ code: 500, message: e.message });
+    }
+  });
+}
+
+// Topix Client Interface
+const topix = {
+  checkId: async ({ game, userid, serverid, charname }) => {
+    return topixPost('/checkid', { game, userid, serverid, charname }, Boolean(TOPIX_CONFIG.apiKey), 10000);
+  },
+  getPricelist: async (game) => {
+    return topixPost('/topix_api_denominations', { game, currency: 'USD' });
+  },
+  submitOrder: async ({ game, userid, serverid, charname, denom, reference }) => {
+    return topixPost('/topix_reseller_topup_api', { game, userid, serverid, charname, denom, reference });
+  },
+  trackOrder: async (orderId) => {
+    return topixPost('/track_order', { order_id: orderId });
+  },
+  getBalance: async () => {
+    return topixPost('/topix_api_balance', {});
+  },
+  getGamesData: async () => {
+    return topixPost('/topix_games_data', {});
+  },
+  getServerData: async (game) => {
+    return topixPost('/topix_servers_list', { game });
+  },
+  getGameFields: async (game) => {
+    return topixPost('/topix_game_fields', { game });
+  }
+};
+
+const app = express();
+app.set('trust proxy', 1);
+
+// Security Headers Middleware
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  if (IS_PRODUCTION && (req.secure || forwardedProto === 'https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+// Strict Same-Origin + Local/Allowlisted CORS Policy
+const allowedOriginsSet = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+);
+if (TOPIX_CONFIG.domain) allowedOriginsSet.add(TOPIX_CONFIG.domain);
+if (process.env.VERCEL_URL) allowedOriginsSet.add(`https://${process.env.VERCEL_URL}`);
+
+function isPrivateLanHost(hostname) {
+  return /^(localhost|127\.0\.0\.1|\[::1\]|::1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9-]+\.local)$/i.test(hostname);
+}
+
+function isAllowedCorsOrigin(req, origin) {
+  if (!origin) return false;
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch (e) {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (allowedOriginsSet.has(parsed.origin)) return true;
+
+  // Same-origin requests (covers phone LAN IP, tunnels, custom domains, Vercel URLs)
+  const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+  if (reqHost && parsed.host.toLowerCase() === reqHost) {
+    const reqProto = String(req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim().toLowerCase();
+    if (!IS_PRODUCTION || parsed.protocol === `${reqProto}:` || parsed.protocol === 'https:') {
+      return true;
+    }
+  }
+
+  if (!IS_PRODUCTION && isPrivateLanHost(parsed.hostname)) {
+    return true;
+  }
+  return false;
+}
+
+app.use(cors((req, callback) => {
+  const origin = req.get('origin');
+  if (isAllowedCorsOrigin(req, origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+  return callback(null, { origin: false });
+}));
+
+// Lightweight Sliding-Window Rate Limiter (Zero external dependencies)
+const rateBuckets = new Map();
+function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 30, keyPrefix = 'rl' } = {}) {
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const key = `${keyPrefix}:${ip}`;
+    const now = Date.now();
+    let bucket = rateBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      rateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > max) {
+      return res.status(429).json({
+        success: false,
+        error: 'Too many requests. Please wait a few minutes and try again.'
+      });
+    }
+    next();
+  };
+}
+
+const adminLoginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'adm_login' });
+const customerAuthLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 25, keyPrefix: 'cust_auth' });
+const checkoutLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, keyPrefix: 'checkout' });
+
+// Ensure MongoDB connection finishes before handling API/Webhook traffic (critical for serverless cold starts)
+let lastAutoSyncDueCheckAt = 0;
+async function ensureDbReadyMiddleware(req, res, next) {
+  try {
+    await db.ensureReady();
+    // Lightweight throttled catch-up check for overdue scheduled auto-rate syncs (serverless & sleep resilient)
+    if (req.path.startsWith('/api') && req.path !== '/api/cron/sync-rates' && (Date.now() - lastAutoSyncDueCheckAt) > 30000) {
+      lastAutoSyncDueCheckAt = Date.now();
+      maybeRunDueAutoRateSync('request_catchup').catch(() => {});
+    }
+    next();
+  } catch (e) {
+    res.status(503).json({ success: false, error: 'Database initialization error' });
+  }
+}
+app.use('/api', ensureDbReadyMiddleware);
+app.use('/webhook', ensureDbReadyMiddleware);
+
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const map = {};
+  header.split(';').forEach(pair => {
+    const idx = pair.indexOf('=');
+    if (idx > -1) {
+      const k = pair.slice(0, idx).trim();
+      const v = pair.slice(idx + 1).trim();
+      try { map[k] = decodeURIComponent(v); } catch (e) { map[k] = v; }
+    }
+  });
+  return map;
+}
+
+// ==================== TOPIX WEBHOOK RECEIVER ====================
+// Must parse raw body before express.json() to verify HMAC-SHA256 signature
+app.post('/webhook/topix', express.raw({ type: 'application/json' }), async (req, res) => {
+  try {
+    const raw = typeof req.body === 'string' ? req.body : req.body.toString('utf8');
+    const signatureHeader = req.get('X-Topix-Signature') || '';
+    const configuredSecret = TOPIX_CONFIG.webhookSecret;
+    const isPlaceholder = !configuredSecret || configuredSecret.includes('your_webhook_secret_here');
+    const secret = isPlaceholder ? '' : configuredSecret;
+
+    if (IS_PRODUCTION && !secret) {
+      console.error('[Topix Webhook] Rejected webhook: real TOPIX_WEBHOOK_SECRET must be set in production.');
+      return res.status(503).json({ detail: 'Webhook secret not configured on server' });
+    }
+
+    // Verify signature if real webhook secret is configured
+    if (secret) {
+      let verified = false;
+
+      if (signatureHeader) {
+        try {
+          const parts = Object.fromEntries(signatureHeader.split(',').map(p => p.split('=')));
+          const ts = Number(parts.t);
+          if (ts && parts.v1 && Math.abs(Date.now() / 1000 - ts) <= 300) {
+            const expected = crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');
+            const a = Buffer.from(expected);
+            const b = Buffer.from(parts.v1);
+            if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+              verified = true;
+            }
+          }
+        } catch (e) {
+          console.warn('[Topix Webhook] Header verification parse error:', e.message);
+        }
+      }
+
+      if (!verified) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed.signature && parsed.order_reference && parsed.order_status) {
+            const canonical = `${parsed.order_reference}|${parsed.order_status}|${parsed.message || ''}`;
+            const expected = crypto.createHmac('sha256', secret).update(canonical).digest('base64');
+            const a = Buffer.from(expected);
+            const b = Buffer.from(parsed.signature);
+            if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+              verified = true;
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (!verified) {
+        console.warn('[Topix Webhook] Unauthorized: Invalid webhook signature');
+        await db.logTopixEvent('webhook_rejected', { raw, signatureHeader }, { error: 'Invalid signature' });
+        return res.status(401).json({ detail: 'Invalid signature' });
+      }
+    }
+
+    const payload = JSON.parse(raw);
+    const { order_reference, order_status, message } = payload;
+    console.log(`[Topix Webhook] Received update: ${order_reference} -> ${order_status}`);
+
+    await db.logTopixEvent('webhook_received', payload, { status: 'processed' });
+
+    const order = await db.getOrder(order_reference);
+    if (order) {
+      const steps = order.deliverySteps || [];
+      let newStatus = order.status;
+
+      if (order_status === 'successful') {
+        newStatus = 'Completed';
+        steps.push({
+          step: '1Topupzone Direct Delivery: Confirmed',
+          status: 'done',
+          timestamp: new Date().toLocaleTimeString()
+        });
+      } else if (order_status === 'error' || order_status === 'cancelled') {
+        newStatus = order_status === 'cancelled' ? 'Cancelled' : 'Failed';
+        steps.push({
+          step: `Automated Gateway: ${order_status} - ${message || 'Issue reported'}`,
+          status: 'failed',
+          timestamp: new Date().toLocaleTimeString()
+        });
+
+        // Atomic auto-refund user wallet if not already refunded
+        if (!order.refunded && order.userId) {
+          await db.updateOrder(order.orderId, { refunded: true });
+          const refundedUser = await db.atomicCreditBalance(order.userId, order.amount);
+          if (refundedUser) {
+            await db.insertTransaction({
+              userId: refundedUser.id,
+              type: 'Credit',
+              title: `Auto Refund: ${order.gameName} (${order.packageTitle})`,
+              amount: order.amount,
+              currency: 'USDT',
+              status: 'Completed'
+            });
+            console.log(`[Topix Webhook] Auto-refunded ${order.amount} USDT to user ${refundedUser.id} for order ${order.orderId}`);
+          }
+        }
+      }
+
+      await db.updateOrder(order.orderId, {
+        status: newStatus,
+        topixStatus: order_status,
+        deliverySteps: steps
+      });
+    }
+
+    return res.json({ status: 'ok' });
+  } catch (err) {
+    console.error('[Topix Webhook] Exception:', err);
+    return res.status(500).json({ error: 'Webhook processing exception' });
+  }
+});
+
+// Standard JSON body parsing for remaining endpoints
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// Protect Admin Panel HTML page when ADMIN_EMAIL is configured in .env
+app.get(['/admin.html', '/admin'], async (req, res) => {
+  const allowed = getAllowedAdminEmails();
+  if (allowed.size === 0) {
+    return res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+  }
+
+  try {
+    await db.ensureReady();
+    const auth = await getCustomerFromRequest(req);
+    if (auth && (auth.user.status || '').toLowerCase() !== 'suspended' && isAuthorizedAdminEmail(auth.user.email)) {
+      return res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+    }
+  } catch (e) {}
+
+  return res.status(403).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Access Restricted | 1Topupzone</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body style="display:flex; min-height:100vh; align-items:center; justify-content:center; padding:1.5rem;">
+  <div class="page-card" style="max-width:440px; width:100%; text-align:center; padding:2rem;">
+    <div style="font-size:2.4rem; margin-bottom:0.5rem;">🛡️</div>
+    <h1 style="margin:0 0 0.5rem; font-size:1.35rem; color:var(--forest-green);">Admin Access Restricted</h1>
+    <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:1.25rem;">
+      This Admin Panel is restricted to the authorized administrator email. Sign in with the admin account on the storefront first.
+    </p>
+    <a href="/index.html?login=1&next=admin" class="neu-btn pink-btn" style="display:inline-block; text-decoration:none; padding:0.75rem 1.4rem; font-weight:800;">
+      ⚡ Sign In as Admin &rarr;
+    </a>
+  </div>
+</body>
+</html>`);
+});
+
+app.use(express.static(path.join(__dirname, 'public')));
+
+// ==================== CUSTOMER AUTHENTICATION MIDDLEWARE ====================
+async function getCustomerFromRequest(req) {
+  const authHeader = req.get('Authorization') || req.get('x-customer-token');
+  let token = null;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.substring(7).trim();
+  } else if (authHeader) {
+    token = authHeader.trim();
+  }
+  if (!token) {
+    const cookies = parseCookies(req);
+    token = cookies['1topup_cust_token'] || null;
+  }
+  if (!token) return null;
+
+  const session = await db.getUserSession(token);
+  if (!session) return null;
+  const user = await db.getUser(session.userId);
+  if (!user) return null;
+  return { user, token };
+}
+
+async function requireCustomerAuth(req, res, next) {
+  const auth = await getCustomerFromRequest(req);
+  if (!auth) {
+    return res.status(401).json({ success: false, authRequired: true, error: 'Please sign in or register an account to continue.' });
+  }
+  if ((auth.user.status || '').toLowerCase() === 'suspended') {
+    return res.status(403).json({ success: false, error: 'Your account is suspended. Please contact support.' });
+  }
+  req.user = auth.user;
+  req.customerToken = auth.token;
+  next();
+}
+
+// ==================== ADMIN AUTHENTICATION MIDDLEWARE ====================
+async function requireAdminAuth(req, res, next) {
+  const allowed = getAllowedAdminEmails();
+  const authHeader = req.get('Authorization') || req.get('x-admin-token');
+  let token = null;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.substring(7).trim();
+  } else if (authHeader) {
+    token = authHeader.trim();
+  }
+
+  if (token) {
+    const validSession = await db.getAdminSession(token);
+    if (validSession) {
+      if (allowed.size === 0 || isAuthorizedAdminEmail(validSession.email)) {
+        req.admin = validSession;
+        return next();
+      }
+      return res.status(403).json({ success: false, error: 'Forbidden: This email is not authorized for Admin access' });
+    }
+  }
+
+  // Allow authenticated storefront session ONLY if ADMIN_EMAIL matches
+  if (allowed.size > 0) {
+    const custAuth = await getCustomerFromRequest(req);
+    if (custAuth) {
+      if ((custAuth.user.status || '').toLowerCase() === 'suspended') {
+        return res.status(403).json({ success: false, error: 'Your account is suspended' });
+      }
+      if (!isAuthorizedAdminEmail(custAuth.user.email)) {
+        return res.status(403).json({ success: false, error: 'Forbidden: Admin access is restricted to the authorized email' });
+      }
+      const isSafeMethod = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+      if (!isSafeMethod && !token && req.get('X-Admin-Requested-With') !== '1Topupzone-Admin') {
+        return res.status(403).json({ success: false, error: 'Missing admin request verification header' });
+      }
+      req.admin = {
+        username: custAuth.user.username,
+        email: custAuth.user.email,
+        userId: custAuth.user.id,
+        role: 'superadmin',
+        authMode: 'email_session'
+      };
+      return next();
+    }
+  }
+
+  return res.status(401).json({ success: false, error: 'Unauthorized: Admin authentication required' });
+}
+
+// ==================== ADMIN REST APIS ====================
+
+// 1. Admin Login API
+app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
+  const { password, username, email } = req.body;
+  const allowed = getAllowedAdminEmails();
+  let targetEmail = String(email || '').trim().toLowerCase();
+
+  if (allowed.size > 0) {
+    if (targetEmail && !targetEmail.includes('@')) {
+      const resolved = await db.getUserByEmailOrUsername(targetEmail);
+      if (resolved && resolved.email) {
+        targetEmail = String(resolved.email).trim().toLowerCase();
+      }
+    }
+    if (!targetEmail && username) {
+      const resolved = await db.getUserByEmailOrUsername(username);
+      if (resolved && resolved.email) {
+        targetEmail = String(resolved.email).trim().toLowerCase();
+      }
+    }
+    if (!targetEmail) {
+      const custAuth = await getCustomerFromRequest(req);
+      if (custAuth && custAuth.user?.email) {
+        targetEmail = String(custAuth.user.email).trim().toLowerCase();
+      }
+    }
+    if (!targetEmail || !isAuthorizedAdminEmail(targetEmail)) {
+      return res.status(403).json({ success: false, error: 'Admin login is restricted to the authorized administrator email' });
+    }
+    const custCheck = await db.authenticateCustomer(targetEmail, password);
+    const adminPassOk = custCheck.success ? true : await verifyAdminCredential(password);
+    if (!adminPassOk) {
+      return res.status(401).json({ success: false, error: 'Incorrect email or password' });
+    }
+  } else {
+    const valid = await verifyAdminCredential(password);
+    if (!valid) {
+      return res.status(401).json({ success: false, error: 'Incorrect admin password' });
+    }
+  }
+
+  const token = crypto.randomBytes(32).toString('hex');
+  const session = {
+    token,
+    username: username || targetEmail || 'admin',
+    email: targetEmail || '',
+    role: 'superadmin',
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+  };
+
+  await db.insertAdminSession(session);
+
+  res.json({
+    success: true,
+    message: 'Admin authenticated successfully',
+    token,
+    admin: {
+      username: session.username,
+      email: session.email || null,
+      role: session.role,
+      expiresAt: session.expiresAt
+    }
+  });
+});
+
+// 1B. Verify Current Admin Session
+app.get('/api/admin/me', requireAdminAuth, (req, res) => {
+  res.json({
+    success: true,
+    admin: {
+      username: req.admin.username,
+      email: req.admin.email || null,
+      role: req.admin.role,
+      emailOnlyMode: getAllowedAdminEmails().size > 0,
+      authMode: req.admin.authMode || 'admin_token',
+      expiresAt: req.admin.expiresAt || null
+    }
+  });
+});
+
+// 2. Admin Logout API
+app.post('/api/admin/logout', requireAdminAuth, async (req, res) => {
+  if (req.admin.token) {
+    await db.deleteAdminSession(req.admin.token);
+  }
+  res.json({ success: true, message: 'Admin logged out' });
+});
+
+// 3. Admin Overview Dashboard Analytics
+app.get('/api/admin/overview', requireAdminAuth, async (req, res) => {
+  const stats = await db.getOverviewStats();
+  const recentOrdersData = await db.getOrders({ limit: 10 });
+  const recentLogs = await db.getTopixLogs(10);
+
+  // Live Topix balance check
+  let topixBalance = 0;
+  let topixStatus = TOPIX_CONFIG.apiKey ? 'network_restricted' : 'unconfigured';
+  if (TOPIX_CONFIG.apiKey) {
+    try {
+      const tb = await topix.getBalance();
+      if (tb && tb.balance !== undefined) {
+        topixBalance = Number(tb.balance);
+        topixStatus = 'live_connected';
+      }
+    } catch (e) {
+      topixStatus = 'network_restricted';
+    }
+  }
+
+  res.json({
+    success: true,
+    stats: {
+      ...stats,
+      topixBalance: Number(topixBalance.toFixed(2)),
+      topixStatus,
+      topixConfigured: Boolean(TOPIX_CONFIG.apiKey),
+      isMongo: db.isMongoConnected,
+      databaseType: db.isMongoConnected ? 'MongoDB Atlas' : 'Local Fallback'
+    },
+    recentOrders: recentOrdersData.orders,
+    recentLogs
+  });
+});
+
+// 3B. Advanced Real-Time Server, Database & Gateway Telemetry
+app.get('/api/admin/telemetry', requireAdminAuth, async (req, res) => {
+  try {
+    const telemetry = await db.getSystemTelemetry();
+    let topixPingMs = null;
+    let topixBalance = null;
+    let topixState = 'Unconfigured';
+
+    if (TOPIX_CONFIG.apiKey) {
+      const start = Date.now();
+      try {
+        const bal = await topix.getBalance();
+        topixPingMs = Date.now() - start;
+        if (bal && bal.balance !== undefined) {
+          topixBalance = Number(bal.balance);
+          topixState = 'Live & Operational';
+        } else {
+          topixState = bal.message || 'API Error';
+        }
+      } catch (e) {
+        topixPingMs = Date.now() - start;
+        topixState = 'Unreachable';
+      }
+    }
+
+    res.json({
+      success: true,
+      telemetry: {
+        ...telemetry,
+        topix: {
+          state: topixState,
+          balance: topixBalance,
+          pingMs: topixPingMs,
+          baseUrl: TOPIX_CONFIG.baseUrl,
+          domain: TOPIX_CONFIG.domain,
+          prefix: TOPIX_CONFIG.prefix
+        }
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 4. Admin Orders List with Filtering & Search
+app.get('/api/admin/orders', requireAdminAuth, async (req, res) => {
+  const { status, search, limit = 50, page = 1 } = req.query;
+  const offset = (Number(page) - 1) * Number(limit);
+
+  const result = await db.getOrders({
+    status,
+    search,
+    limit: Number(limit),
+    offset
+  });
+
+  res.json({
+    success: true,
+    total: result.total,
+    page: Number(page),
+    limit: Number(limit),
+    orders: result.orders
+  });
+});
+
+// 4B. Export All Orders (CSV or JSON)
+app.get('/api/admin/orders/export', requireAdminAuth, async (req, res) => {
+  try {
+    const { status, search, format = 'csv' } = req.query;
+    const orders = await db.exportAllOrders({ status, search });
+
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', `attachment; filename="1Topupzone_Orders_${new Date().toISOString().slice(0, 10)}.json"`);
+      return res.json(orders);
+    }
+
+    // CSV format
+    const headers = ['Order ID', 'Reference', 'Date', 'Game', 'Package', 'Player ID', 'Zone ID', 'IGN', 'Amount (USDT)', 'Status', 'Topix ID', 'Voucher PIN', 'Serial Number'];
+    const rows = orders.map(o => [
+      `"${o.orderId || ''}"`,
+      `"${o.reference || ''}"`,
+      `"${new Date(o.createdAt).toISOString()}"`,
+      `"${(o.gameName || '').replace(/"/g, '""')}"`,
+      `"${(o.packageTitle || '').replace(/"/g, '""')}"`,
+      `"${o.playerId || ''}"`,
+      `"${o.zoneId || ''}"`,
+      `"${(o.ign || '').replace(/"/g, '""')}"`,
+      Number(o.amount || 0).toFixed(2),
+      `"${o.status || ''}"`,
+      `"${o.topixOrderId || ''}"`,
+      `"${o.voucher || ''}"`,
+      `"${o.sn || ''}"`
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="1Topupzone_Orders_${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.send(csvContent);
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 4C. Deep Order Inspection Details
+app.get('/api/admin/orders/:orderId/details', requireAdminAuth, async (req, res) => {
+  try {
+    const queryId = req.params.orderId.trim();
+    const order = await db.getOrder(queryId);
+    if (!order) return res.status(404).json({ success: false, error: 'Order not found' });
+
+    const user = order.userId ? await db.getUser(order.userId) : null;
+    const userStats = order.userId ? await db.getUserStats(order.userId) : { orderCount: 0, totalSpent: 0 };
+
+    res.json({
+      success: true,
+      order,
+      user: {
+        id: user ? user.id : order.userId,
+        username: user ? user.username : 'Customer',
+        email: user ? user.email : '',
+        walletBalance: user ? user.walletBalance : 0,
+        ...userStats
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 4D. Comprehensive Order Full-Stack Update (Status, Note, Voucher, SN)
+app.put('/api/admin/orders/:orderId', requireAdminAuth, async (req, res) => {
+  try {
+    const queryId = req.params.orderId.trim();
+    const order = await db.getOrder(queryId);
+    if (!order) return res.status(404).json({ success: false, error: 'Order not found' });
+
+    const { status, note, voucher, sn, topixOrderId } = req.body;
+    const updates = {};
+    const steps = order.deliverySteps ? [...order.deliverySteps] : [];
+
+    if (status && status !== order.status) {
+      updates.status = status;
+      steps.push({
+        step: `Admin Status Override: Marked as ${status}${note ? ` (${note})` : ''}`,
+        status: status === 'Completed' ? 'done' : (status === 'Failed' ? 'failed' : 'pending'),
+        timestamp: new Date().toLocaleTimeString()
+      });
+      updates.deliverySteps = steps;
+    }
+
+    if (voucher !== undefined) {
+      const cleanVoucher = voucher ? String(voucher).trim() : null;
+      updates.voucher = cleanVoucher;
+      if (cleanVoucher && cleanVoucher !== order.voucher) {
+        steps.push({
+          step: `Voucher Code Assigned: ${cleanVoucher}`,
+          status: 'done',
+          timestamp: new Date().toLocaleTimeString()
+        });
+        updates.deliverySteps = steps;
+      }
+    }
+
+    if (sn !== undefined) {
+      updates.sn = sn ? String(sn).trim() : null;
+    }
+
+    if (topixOrderId !== undefined) {
+      updates.topixOrderId = topixOrderId ? String(topixOrderId).trim() : null;
+    }
+
+    const updated = await db.updateOrder(order.orderId, updates);
+    await db.logAuditEvent({
+      action: 'ORDER_UPDATE',
+      category: 'Orders',
+      details: `Updated order ${order.orderId} (Status: ${status || order.status}${voucher ? ', Voucher Assigned' : ''})`,
+      metadata: { orderId: order.orderId, updates }
+    });
+
+    res.json({ success: true, message: 'Order updated successfully', order: updated });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 5. Admin Order Status Update
+app.patch('/api/admin/orders/:orderId/status', requireAdminAuth, async (req, res) => {
+  const { status, note } = req.body;
+  const queryId = req.params.orderId.trim();
+
+  const order = await db.getOrder(queryId);
+  if (!order) {
+    return res.status(404).json({ success: false, error: 'Order not found' });
+  }
+
+  const steps = order.deliverySteps || [];
+  steps.push({
+    step: `Admin Status Override: Marked as ${status}${note ? ` (${note})` : ''}`,
+    status: status === 'Completed' ? 'done' : 'failed',
+    timestamp: new Date().toLocaleTimeString()
+  });
+
+  const updated = await db.updateOrder(order.orderId, {
+    status,
+    deliverySteps: steps
+  });
+
+  res.json({ success: true, message: `Order updated to ${status}`, order: updated });
+});
+
+// 6. Admin 1-Click Order Refund
+app.post('/api/admin/orders/:orderId/refund', requireAdminAuth, async (req, res) => {
+  const queryId = req.params.orderId.trim();
+  const order = await db.getOrder(queryId);
+
+  if (!order) {
+    return res.status(404).json({ success: false, error: 'Order not found' });
+  }
+
+  if (order.refunded) {
+    return res.status(400).json({ success: false, error: 'This order has already been refunded' });
+  }
+
+  // Mark refunded first, then atomically credit user wallet
+  const steps = order.deliverySteps || [];
+  steps.push({
+    step: `Admin Refunded: ${order.amount} USDT credited back to wallet`,
+    status: 'done',
+    timestamp: new Date().toLocaleTimeString()
+  });
+
+  const updatedOrder = await db.updateOrder(order.orderId, {
+    refunded: true,
+    status: 'Refunded',
+    deliverySteps: steps
+  });
+
+  if (order.userId) {
+    const refundedUser = await db.atomicCreditBalance(order.userId, order.amount);
+    if (refundedUser) {
+      await db.insertTransaction({
+        userId: refundedUser.id,
+        type: 'Credit',
+        title: `Admin Refund: Order ${order.orderId} (${order.gameName})`,
+        amount: order.amount,
+        currency: 'USDT',
+        status: 'Completed'
+      });
+    }
+  }
+
+  res.json({
+    success: true,
+    message: `Successfully refunded ${order.amount} USDT to user's wallet!`,
+    order: updatedOrder
+  });
+});
+
+// 7. Admin Retry Topix Dispatch
+app.post('/api/admin/orders/:orderId/retry', requireAdminAuth, async (req, res) => {
+  const queryId = req.params.orderId.trim();
+  const order = await db.getOrder(queryId);
+
+  if (!order) {
+    return res.status(404).json({ success: false, error: 'Order not found' });
+  }
+
+  const newRef = generateTopixReference();
+  const game = await db.getGame(order.gameId);
+  const pack = game && game.packages ? game.packages.find(p => p.name === order.packageTitle) : null;
+  const denom = pack ? (pack.denom || String(pack.amount)) : '86';
+  const topixGameCode = (game && game.topixGameCode) || TOPIX_GAME_MAP[order.gameId] || order.gameId;
+
+  const steps = order.deliverySteps || [];
+
+  if (TOPIX_CONFIG.apiKey) {
+    try {
+      const topixRes = await topix.submitOrder({
+        game: topixGameCode,
+        userid: order.playerId,
+        serverid: order.zoneId || undefined,
+        charname: order.ign || undefined,
+        denom: denom,
+        reference: newRef
+      });
+
+      await db.logTopixEvent('admin_retry_order', { orderId: order.orderId, newRef }, topixRes);
+
+      if (topixRes && topixRes.status === 'success') {
+        steps.push({
+          step: `Admin Retry Dispatch: Assigned Gateway ID ${topixRes.order_id}`,
+          status: 'done',
+          timestamp: new Date().toLocaleTimeString()
+        });
+
+        const updated = await db.updateOrder(order.orderId, {
+          reference: newRef,
+          topixOrderId: topixRes.order_id,
+          status: 'Processing',
+          topixStatus: 'pending',
+          deliverySteps: steps
+        });
+
+        return res.json({ success: true, message: 'Order re-dispatched to Topix successfully', order: updated });
+      } else {
+        return res.status(400).json({ success: false, error: topixRes.message || 'Topix retry failed' });
+      }
+    } catch (e) {
+      return res.status(500).json({ success: false, error: `Topix network error: ${e.message}` });
+    }
+  }
+
+  if (process.env.ALLOW_DEMO_MODE !== 'true' || IS_PRODUCTION) {
+    return res.status(503).json({ success: false, error: 'Wholesale gateway API key not configured for live retry.' });
+  }
+
+  // Simulation retry explicitly opted in for local non-production testing only
+  const mockTopixId = `TPX${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
+  steps.push({
+    step: `Admin Simulated Retry: Completed (ID: ${mockTopixId})`,
+    status: 'done',
+    timestamp: new Date().toLocaleTimeString()
+  });
+
+  const updated = await db.updateOrder(order.orderId, {
+    reference: newRef,
+    topixOrderId: mockTopixId,
+    status: 'Completed',
+    topixStatus: 'successful',
+    deliverySteps: steps
+  });
+
+  res.json({ success: true, message: 'Order re-dispatched successfully (Simulated)', order: updated });
+});
+
+// 8. Admin Users List & Wallet Balances
+app.get('/api/admin/users', requireAdminAuth, async (req, res) => {
+  const users = await db.getAllUsers();
+  res.json({ success: true, users });
+});
+
+// 8B. Admin Create New Customer Account (with real login password)
+app.post('/api/admin/users', requireAdminAuth, async (req, res) => {
+  try {
+    const { username, email, password, walletBalance, role, notes } = req.body;
+    const created = await db.createUser({ username, email, password, walletBalance, role, notes });
+    res.json({ success: true, message: `Customer "${created.username}" created successfully`, user: created });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+// 8B2. Admin Set/Reset Customer Login Password
+app.post('/api/admin/users/:userId/reset-password', requireAdminAuth, async (req, res) => {
+  try {
+    const { newPassword } = req.body;
+    const user = await db.adminSetCustomerPassword(req.params.userId.trim(), newPassword);
+    res.json({ success: true, message: `Password updated for ${user.username} and existing sessions signed out.`, user });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+// 8C. Admin Update Customer Status (Active / Suspended / VIP)
+app.patch('/api/admin/users/:userId/status', requireAdminAuth, async (req, res) => {
+  try {
+    const { status } = req.body;
+    const updated = await db.updateUserStatus(req.params.userId, status || 'Active');
+    if (!updated) return res.status(404).json({ success: false, error: 'User not found' });
+    res.json({ success: true, message: `User status changed to ${status}`, user: updated });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 8D. Admin User Transaction History & Order Stats
+app.get('/api/admin/users/:userId/transactions', requireAdminAuth, async (req, res) => {
+  try {
+    const userId = req.params.userId.trim();
+    const [user, transactions, stats] = await Promise.all([
+      db.getUser(userId),
+      db.getTransactions(userId, 100),
+      db.getUserStats(userId)
+    ]);
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+    res.json({
+      success: true,
+      user,
+      transactions,
+      stats
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 9. Admin Manual Wallet Balance Adjustment (Atomic)
+app.post('/api/admin/users/:userId/adjust-wallet', requireAdminAuth, async (req, res) => {
+  const { amount, type = 'Credit', reason } = req.body;
+  const numAmount = parseFloat(amount);
+
+  if (isNaN(numAmount) || numAmount <= 0) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid amount' });
+  }
+
+  const user = await db.getUser(req.params.userId);
+  if (!user) {
+    return res.status(404).json({ success: false, error: 'User not found' });
+  }
+
+  let updatedUser = null;
+  if (type === 'Debit') {
+    updatedUser = await db.atomicDeductBalance(user.id, numAmount);
+    if (!updatedUser) {
+      return res.status(400).json({ success: false, error: 'Cannot debit more than user current balance' });
+    }
+  } else {
+    updatedUser = await db.atomicCreditBalance(user.id, numAmount);
+  }
+
+  const tx = await db.insertTransaction({
+    userId: user.id,
+    type: type === 'Debit' ? 'Debit' : 'Credit',
+    title: `Admin Adjustment: ${reason || (type === 'Credit' ? 'Manual Balance Credit' : 'Manual Balance Debit')}`,
+    amount: numAmount,
+    currency: 'USDT',
+    status: 'Completed'
+  });
+
+  await db.logAuditEvent({
+    action: 'WALLET_ADJUST',
+    category: 'Wallets',
+    details: `${type} of ${numAmount.toFixed(2)} USDT for user ${user.username} (${user.id}): ${reason || 'Manual balance adjustment'}`,
+    metadata: { userId: user.id, username: user.username, type, amount: numAmount, newBalance: updatedUser.walletBalance }
+  });
+
+  res.json({
+    success: true,
+    message: `${type === 'Credit' ? 'Credited' : 'Debited'} ${numAmount.toFixed(2)} USDT successfully`,
+    user: updatedUser,
+    transaction: tx
+  });
+});
+
+// 9B. Admin Manual Wallet Credits Ledger (Recent Admin Adjustments)
+app.get('/api/admin/wallet-credits', requireAdminAuth, async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 60, 1), 200);
+    const adjustments = await db.getRecentWalletAdjustments(limit);
+    res.json({ success: true, adjustments });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 9B. Admin Deposit Verification Queue
+app.get('/api/admin/deposits', requireAdminAuth, async (req, res) => {
+  try {
+    const status = req.query.status || 'all';
+    const deposits = await db.getDepositRequests({ status, limit: 150 });
+    res.json({ success: true, deposits });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post('/api/admin/deposits/:id/approve', requireAdminAuth, async (req, res) => {
+  try {
+    const result = await db.approveDepositRequest(req.params.id, req.body?.adminNote || 'Verified & Approved');
+    if (!result) {
+      return res.status(400).json({ success: false, error: 'Deposit not found or already processed' });
+    }
+    res.json({
+      success: true,
+      message: `Approved ${result.deposit.amount} USDT deposit for ${result.user?.username || result.deposit.userId}!`,
+      deposit: result.deposit,
+      user: result.user
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post('/api/admin/deposits/:id/reject', requireAdminAuth, async (req, res) => {
+  try {
+    const dep = await db.rejectDepositRequest(req.params.id, req.body?.adminNote || 'TxID could not be verified');
+    if (!dep) {
+      return res.status(400).json({ success: false, error: 'Deposit not found or already processed' });
+    }
+    res.json({ success: true, message: `Rejected deposit ${dep.id}`, deposit: dep });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 9C. Admin Support Tickets Queue
+app.get('/api/admin/tickets', requireAdminAuth, async (req, res) => {
+  try {
+    const status = req.query.status || 'all';
+    const tickets = await db.getTickets({ status, limit: 150 });
+    res.json({ success: true, tickets });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.put('/api/admin/tickets/:id/reply', requireAdminAuth, async (req, res) => {
+  try {
+    const { adminReply, status = 'Resolved' } = req.body;
+    const updated = await db.replyTicket(req.params.id, adminReply, status);
+    if (!updated) return res.status(404).json({ success: false, error: 'Support ticket not found' });
+    res.json({ success: true, message: `Ticket ${updated.id} updated`, ticket: updated });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 10. Admin Topix Audit Logs
+app.get('/api/admin/topix/logs', requireAdminAuth, async (req, res) => {
+  const logs = await db.getTopixLogs(50);
+  res.json({ success: true, logs });
+});
+
+// 10B. Admin Comprehensive Security & Action Audit Logs
+app.get('/api/admin/audit-logs', requireAdminAuth, async (req, res) => {
+  try {
+    const { category, search, limit = 50, page = 1 } = req.query;
+    const offset = (Number(page) - 1) * Number(limit);
+    const result = await db.getAuditLogs({ category, search, limit: Number(limit), offset });
+    res.json({ success: true, total: result.total, page: Number(page), logs: result.logs });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// ==================== ADMIN PRODUCT & CATALOG MANAGEMENT ====================
+
+// 1. List All Products (Admin view - includes wholesale codes & inventory)
+app.get('/api/admin/games', requireAdminAuth, async (req, res) => {
+  try {
+    const allGames = await db.getGames(true);
+    res.json({ success: true, games: allGames });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Topix Requirements & Server Options Cache + Helpers
+const topixReqCache = new Map();
+const TOPIX_REQ_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function formatTopixOptionLabel(val, serverMap = {}) {
+  const key = String(val || '').trim();
+  const knownRegions = {
+    os_asia: 'Asia (os_asia)',
+    os_euro: 'Europe (os_euro)',
+    os_usa: 'America / USA (os_usa)',
+    os_cht: 'TW / HK / MO (os_cht)',
+    asia: 'Asia',
+    europe: 'Europe',
+    eu: 'Europe',
+    na: 'North America',
+    usa: 'USA',
+    sea: 'Southeast Asia',
+    global: 'Global'
+  };
+  const lower = key.toLowerCase();
+  if (knownRegions[lower]) return knownRegions[lower];
+  if (serverMap && serverMap[key] && String(serverMap[key]).trim() !== key) {
+    return `${String(serverMap[key]).trim()} (${key})`;
+  }
+  return key.replace(/^os_/i, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function inferDefaultTopixCode(gameIdOrCode, name = '') {
+  const raw = String(gameIdOrCode || '').trim().toLowerCase();
+  if (TOPIX_GAME_MAP[raw]) return TOPIX_GAME_MAP[raw];
+  const combined = `${raw} ${String(name || '').toLowerCase()}`;
+  if (/genshin/i.test(combined) && !raw.includes('genshin_')) return 'genshin_un';
+  if (/pubg/i.test(combined)) return 'pubgm';
+  if (/\bmlbb\b|mobile\s*legends/i.test(combined) && !raw.includes('mlbb_')) return 'mlbb';
+  if (/roblox/i.test(combined)) return 'roblox';
+  if (/free\s*fire/i.test(combined) && !raw.includes('freefire_')) return 'freefire_bd';
+  if (/call\s*of\s*duty|\bcodm\b/i.test(combined) && !raw.includes('codm_')) return 'codm_sgmy';
+  if (/honor\s*of\s*kings|\bhok\b/i.test(combined)) return 'hok';
+  return raw || null;
+}
+
+async function fetchTopixGameRequirements(gameCode, forceRefresh = false) {
+  const code = String(gameCode || '').trim();
+  if (!code) return { found: false, error: 'Topix code required' };
+
+  const cacheKey = code.toLowerCase();
+  const cached = !forceRefresh ? topixReqCache.get(cacheKey) : null;
+  if (cached && (Date.now() - cached.ts) < TOPIX_REQ_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  try {
+    const fieldsRes = await topix.getGameFields(code);
+    if (!fieldsRes || Number(fieldsRes.code) >= 400 || !fieldsRes.info) {
+      return {
+        topixCode: code,
+        found: false,
+        error: (fieldsRes && fieldsRes.message) || `Topix game "${code}" requirements not found`
+      };
+    }
+
+    const info = fieldsRes.info || {};
+    const fields = Array.isArray(info.fields) ? info.fields.map(f => String(f).trim()) : [];
+    const rawInputs = Array.isArray(info.inputs) ? info.inputs : [];
+    const isVoucher = Boolean(info.voucher || (fields.length === 0 && rawInputs.length === 0 && /gift\s*card|voucher|pin/i.test(String(info.notes || info.instructions || ''))));
+
+    let serverMap = {};
+    const needsServerFetch = !isVoucher && rawInputs.some(inp =>
+      inp && (inp.key === 'serverid' || inp.type === 'select') &&
+      (!Array.isArray(inp.options) || inp.options.length === 0)
+    );
+    if (needsServerFetch) {
+      try {
+        const srvRes = await topix.getServerData(code);
+        const rawSrv = (srvRes && (srvRes.servers || srvRes.info)) || {};
+        if (rawSrv && typeof rawSrv === 'object' && !Array.isArray(rawSrv)) {
+          serverMap = rawSrv;
+        }
+      } catch (e) {}
+    }
+
+    let normalizedInputs = [];
+    if (rawInputs.length > 0) {
+      normalizedInputs = rawInputs.map(inp => {
+        const key = String(inp.key || '').trim();
+        let options = [];
+        if (Array.isArray(inp.options) && inp.options.length > 0) {
+          options = inp.options.map(opt => {
+            if (opt && typeof opt === 'object') {
+              const val = String(opt.value ?? opt.id ?? opt.code ?? '').trim();
+              const lbl = String(opt.label ?? opt.name ?? formatTopixOptionLabel(val, serverMap)).trim();
+              return { value: val, label: lbl };
+            }
+            const val = String(opt).trim();
+            return { value: val, label: formatTopixOptionLabel(val, serverMap) };
+          }).filter(o => o.value);
+        } else if (key === 'serverid' && Object.keys(serverMap).length > 0) {
+          options = Object.entries(serverMap).map(([k, v]) => ({
+            value: String(k).trim(),
+            label: formatTopixOptionLabel(k, { [k]: v })
+          }));
+        }
+        return {
+          key,
+          label: String(inp.label || (key === 'userid' ? 'User ID' : key === 'serverid' ? 'Server / Zone ID' : key)).trim(),
+          type: options.length > 0 ? 'select' : String(inp.type || 'text').trim(),
+          required: inp.required !== false,
+          secret: Boolean(inp.secret),
+          options
+        };
+      });
+    } else if (!isVoucher) {
+      // Derive inputs cleanly from info.fields if inputs array was omitted
+      normalizedInputs = fields.map(key => {
+        if (key === 'serverid' && Object.keys(serverMap).length > 0) {
+          return {
+            key,
+            label: 'Server / Region',
+            type: 'select',
+            required: true,
+            secret: false,
+            options: Object.entries(serverMap).map(([k, v]) => ({
+              value: String(k).trim(),
+              label: formatTopixOptionLabel(k, { [k]: v })
+            }))
+          };
+        }
+        return {
+          key,
+          label: key === 'userid' ? 'User ID' : key === 'serverid' ? 'Server ID' : 'Character Name',
+          type: 'text',
+          required: true,
+          secret: false,
+          options: []
+        };
+      });
+    }
+
+    const requiredFields = normalizedInputs.length > 0 ? normalizedInputs.map(i => i.key) : fields;
+    const requiresZone = !isVoucher && (requiredFields.includes('serverid') || normalizedInputs.some(i => i.key === 'serverid'));
+    const requiresCharname = !isVoucher && (requiredFields.includes('charname') || normalizedInputs.some(i => i.key === 'charname'));
+    const flowType = isVoucher ? 'Voucher Code' : (requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up');
+
+    const result = {
+      topixCode: code,
+      found: true,
+      isVoucher,
+      requiresZone,
+      requiresCharname,
+      loginMode: Boolean(info.login_mode),
+      requiredFields,
+      inputSchema: normalizedInputs,
+      fieldNotes: String(info.instructions || info.notes || '').trim(),
+      flowType
+    };
+    topixReqCache.set(cacheKey, { ts: Date.now(), data: result });
+    return result;
+  } catch (err) {
+    return { topixCode: code, found: false, error: err.message };
+  }
+}
+
+// 2. Add New Game Product (Admin - automatically fetches Topix field requirements if linked)
+app.post('/api/admin/games', requireAdminAuth, async (req, res) => {
+  try {
+    const {
+      name, category, publisher, type, badge, requiresZone, topixGameCode,
+      image, coverArt, currencyName, packages, requiredFields, inputSchema,
+      isVoucher, requiresCharname, fieldNotes
+    } = req.body;
+    if (!name || name.trim().length === 0) {
+      return res.status(400).json({ success: false, error: 'Product name is required' });
+    }
+    const cleanId = (req.body.id || name).toLowerCase().replace(/[^a-z0-9_-]/g, '').trim();
+    if (!cleanId) {
+      return res.status(400).json({ success: false, error: 'Valid Product Slug/ID is required' });
+    }
+
+    const resolvedTopixCode = (topixGameCode && topixGameCode.trim())
+      ? topixGameCode.trim()
+      : inferDefaultTopixCode(cleanId, name);
+
+    let reqMeta = null;
+    const hasCustomSchema = Array.isArray(inputSchema) && (inputSchema.length > 0 || isVoucher === true);
+    if (!hasCustomSchema && resolvedTopixCode && TOPIX_CONFIG.apiKey && req.body.autoFetchRequirements !== false) {
+      const liveReq = await fetchTopixGameRequirements(resolvedTopixCode);
+      if (liveReq && liveReq.found) reqMeta = liveReq;
+    }
+
+    const created = await db.addGame({
+      id: cleanId,
+      name: name.trim(),
+      category: category || (reqMeta?.isVoucher ? 'gift_cards' : 'popular'),
+      publisher: publisher || 'Official Publisher',
+      type: reqMeta ? reqMeta.flowType : (type || 'Player ID Top-Up'),
+      badge: badge || 'Popular',
+      requiresZone: reqMeta ? reqMeta.requiresZone : Boolean(requiresZone),
+      requiresCharname: reqMeta ? reqMeta.requiresCharname : Boolean(requiresCharname),
+      isVoucher: reqMeta ? reqMeta.isVoucher : Boolean(isVoucher),
+      requiredFields: reqMeta ? reqMeta.requiredFields : requiredFields,
+      inputSchema: reqMeta ? reqMeta.inputSchema : inputSchema,
+      fieldNotes: reqMeta ? reqMeta.fieldNotes : (fieldNotes || ''),
+      topixGameCode: topixGameCode ? topixGameCode.trim() : (reqMeta ? resolvedTopixCode : null),
+      image: image || 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80',
+      coverArt: coverArt || 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80',
+      currencyName: currencyName || 'Diamonds 💎',
+      packages: Array.isArray(packages) ? packages : []
+    });
+
+    res.json({
+      success: true,
+      requirementsFetched: Boolean(reqMeta),
+      message: reqMeta
+        ? `Product "${created.name}" created with live Topix requirements (${reqMeta.isVoucher ? 'Voucher' : reqMeta.requiredFields.join(' + ')})!`
+        : `Product "${created.name}" created successfully!`,
+      game: created
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2B. Fetch Live Topix Requirements Preview for Any Game Code (Admin)
+app.get('/api/admin/topix/requirements/:gameCode', requireAdminAuth, async (req, res) => {
+  try {
+    const code = String(req.params.gameCode || '').trim();
+    if (!code) return res.status(400).json({ success: false, error: 'Game code required' });
+    const requirements = await fetchTopixGameRequirements(code, req.query.refresh === '1');
+    if (!requirements.found) {
+      return res.status(404).json({ success: false, error: requirements.error || `Requirements not found for "${code}"`, requirements });
+    }
+    res.json({ success: true, requirements });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2C. Sync Live Topix Requirements onto Existing Catalog Products (1 or all)
+app.post('/api/admin/games/sync-requirements', requireAdminAuth, async (req, res) => {
+  try {
+    const scopeId = req.body.gameId && req.body.gameId !== 'all' ? String(req.body.gameId).trim().toLowerCase() : null;
+    const targets = scopeId ? [await db.getGame(scopeId)].filter(Boolean) : await db.getGames(true);
+    let updatedCount = 0;
+    const results = [];
+
+    for (const g of targets) {
+      const code = g.topixGameCode || inferDefaultTopixCode(g.id, g.name);
+      if (!code) continue;
+      const reqMeta = await fetchTopixGameRequirements(code, true);
+      if (reqMeta && reqMeta.found) {
+        const updated = await db.updateGame(g.id, {
+          topixGameCode: g.topixGameCode || code,
+          type: reqMeta.flowType,
+          requiresZone: reqMeta.requiresZone,
+          requiresCharname: reqMeta.requiresCharname,
+          isVoucher: reqMeta.isVoucher,
+          requiredFields: reqMeta.requiredFields,
+          inputSchema: reqMeta.inputSchema,
+          fieldNotes: reqMeta.fieldNotes
+        });
+        updatedCount++;
+        results.push({ gameId: g.id, name: g.name, topixCode: code, flowType: reqMeta.flowType, requiredFields: reqMeta.requiredFields, isVoucher: reqMeta.isVoucher, updated: Boolean(updated) });
+      }
+      // Gentle pause to respect Topix rate limits when batch-syncing
+      if (targets.length > 1) await new Promise(r => setTimeout(r, 200));
+    }
+
+    res.json({
+      success: true,
+      updatedCount,
+      results,
+      message: `Synced live Topix input requirements for ${updatedCount} product(s)!`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 3. Update Existing Game Product (Admin)
+app.put('/api/admin/games/:id', requireAdminAuth, async (req, res) => {
+  try {
+    const gameId = req.params.id.trim();
+    const existing = await db.getGame(gameId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Product not found' });
+    }
+    const patch = { ...req.body };
+    const code = patch.topixGameCode || existing.topixGameCode || inferDefaultTopixCode(gameId, patch.name || existing.name);
+    if (patch.fetchRequirements === true && code && TOPIX_CONFIG.apiKey) {
+      const reqMeta = await fetchTopixGameRequirements(code, true);
+      if (reqMeta && reqMeta.found) {
+        patch.topixGameCode = code;
+        patch.type = reqMeta.flowType;
+        patch.requiresZone = reqMeta.requiresZone;
+        patch.requiresCharname = reqMeta.requiresCharname;
+        patch.isVoucher = reqMeta.isVoucher;
+        patch.requiredFields = reqMeta.requiredFields;
+        patch.inputSchema = reqMeta.inputSchema;
+        patch.fieldNotes = reqMeta.fieldNotes;
+      }
+    }
+    delete patch.fetchRequirements;
+    delete patch.autoFetchRequirements;
+    const updated = await db.updateGame(gameId, patch);
+    res.json({
+      success: true,
+      message: `Product "${updated.name}" updated successfully!`,
+      game: updated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 4. Delete Game Product (Admin)
+app.delete('/api/admin/games/:id', requireAdminAuth, async (req, res) => {
+  try {
+    const gameId = req.params.id.trim();
+    await db.deleteGame(gameId);
+    res.json({ success: true, message: `Product ${gameId} removed successfully` });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 5. Add Package to Game (Admin)
+app.post('/api/admin/games/:id/packages', requireAdminAuth, async (req, res) => {
+  try {
+    const gameId = req.params.id.trim();
+    const { name, denom, amount, price, rawPrice, basePrice, profitPercent, discount } = req.body;
+    if (!name || isNaN(Number(price))) {
+      return res.status(400).json({ success: false, error: 'Package Name and valid price are required' });
+    }
+    const rawVal = rawPrice !== undefined && rawPrice !== null
+      ? Number(rawPrice)
+      : (basePrice !== undefined && basePrice !== null ? Number(basePrice) : Number(price));
+    const updated = await db.addPackage(gameId, {
+      name: name.trim(),
+      denom: String(denom || amount || '100').trim(),
+      amount: Number(amount) || 100,
+      price: Number(price),
+      rawPrice: rawVal,
+      basePrice: rawVal,
+      profitPercent: (profitPercent !== undefined && profitPercent !== null) ? Number(profitPercent) : 15,
+      discount: discount || null
+    });
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Game not found' });
+    }
+    res.json({
+      success: true,
+      message: `Package "${name}" added to ${updated.name}!`,
+      game: updated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 6. Delete Package from Game (Admin)
+app.delete('/api/admin/games/:id/packages/:packageId', requireAdminAuth, async (req, res) => {
+  try {
+    const gameId = req.params.id.trim();
+    const packageId = req.params.packageId.trim();
+    const updated = await db.deletePackage(gameId, packageId);
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Game or package not found' });
+    }
+    await db.logAuditEvent({
+      action: 'PACKAGE_DELETE',
+      category: 'Catalog',
+      details: `Deleted package ${packageId} from ${updated.name}`,
+      metadata: { gameId, packageId }
+    });
+    res.json({ success: true, message: 'Package removed successfully', game: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 6B. Update Individual Package Details (Admin)
+app.put('/api/admin/games/:id/packages/:packageId', requireAdminAuth, async (req, res) => {
+  try {
+    const gameId = req.params.id.trim();
+    const packageId = req.params.packageId.trim();
+    const updated = await db.updatePackage(gameId, packageId, req.body);
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Game or package not found' });
+    }
+    res.json({ success: true, message: 'Package updated successfully', game: updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 6C. Toggle Game Storefront Visibility (Active / Inactive)
+app.patch('/api/admin/games/:id/toggle-active', requireAdminAuth, async (req, res) => {
+  try {
+    const gameId = req.params.id.trim();
+    const updated = await db.toggleGameActive(gameId);
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Game not found' });
+    }
+    res.json({
+      success: true,
+      message: `Product "${updated.name}" is now ${updated.isActive ? 'Active (Live on Store)' : 'Hidden (Inactive)'}`,
+      game: updated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 7. Live Wholesale Games List from Topix for 1-Click Import
+app.get('/api/admin/topix/available-games', requireAdminAuth, async (req, res) => {
+  try {
+    const data = await topix.getGamesData();
+    if (data && data.info) {
+      const list = Object.entries(data.info).map(([code, val]) => {
+        const [name, img] = String(val).split('|');
+        return {
+          code,
+          name: name || code,
+          image: img || null
+        };
+      }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
+      return res.json({ success: true, games: list });
+    }
+    res.json({ success: true, games: [] });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 8. Live Wholesale Denominations for a Topix Game Code (for quick package import)
+app.get('/api/admin/topix/catalog/:gameCode', requireAdminAuth, async (req, res) => {
+  try {
+    const data = await topix.getPricelist(req.params.gameCode);
+    res.json({ success: true, denominations: data || {} });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Helper: Detect currency name and icon from game code or name
+function getGameCurrencyInfo(code, gameName) {
+  const c = String(code || '').toLowerCase();
+  const n = String(gameName || '').toLowerCase();
+
+  if (c.includes('freefire') || n.includes('free fire')) return { name: 'Diamonds', icon: '💎', unit: 'Diamonds' };
+  if (c.includes('pubg') || n.includes('pubg')) return { name: 'UC', icon: '🟡', unit: 'UC' };
+  if (c.includes('mlbb') || n.includes('mobile legends')) return { name: 'Diamonds', icon: '💎', unit: 'Diamonds' };
+  if (c.includes('roblox') || n.includes('roblox')) return { name: 'Robux', icon: '🪙', unit: 'Robux' };
+  if (c.includes('genshin') || n.includes('genshin')) return { name: 'Genesis Crystals', icon: '✨', unit: 'Crystals' };
+  if (c.includes('bloodstrike') || n.includes('blood strike')) return { name: 'Gold', icon: '🪙', unit: 'Gold' };
+  if (c.includes('hok') || n.includes('honor of kings')) return { name: 'Tokens', icon: '💠', unit: 'Tokens' };
+  if (c.includes('codm') || n.includes('call of duty')) return { name: 'CP', icon: '🟡', unit: 'CP' };
+  if (c.includes('fcmobile') || c.includes('eafc') || n.includes('fc mobile') || n.includes('ea sports')) return { name: 'FC Points', icon: '⚽', unit: 'FC Points' };
+  if (c.includes('valorant') || n.includes('valorant')) return { name: 'VP', icon: '🎯', unit: 'VP' };
+  if (c.includes('clash') || n.includes('clash of clans')) return { name: 'Gems', icon: '💎', unit: 'Gems' };
+  if (c.includes('brawl') || n.includes('brawl stars')) return { name: 'Gems', icon: '💎', unit: 'Gems' };
+  if (c.includes('fortnite') || n.includes('fortnite')) return { name: 'V-Bucks', icon: '⚡', unit: 'V-Bucks' };
+  if (c.includes('steam') || n.includes('steam')) return { name: 'Wallet Code', icon: '🎮', unit: 'USD' };
+  if (c.includes('honkai') || n.includes('star rail')) return { name: 'Oneiric Shards', icon: '✨', unit: 'Shards' };
+  if (c.includes('ragnarok') || n.includes('ragnarok')) return { name: 'BCC', icon: '🐱', unit: 'Coins' };
+  if (c.includes('arenabreakout') || n.includes('arena breakout')) return { name: 'Bonds', icon: '🪙', unit: 'Bonds' };
+  if (c.includes('undawn') || n.includes('undawn')) return { name: 'RC', icon: '🪙', unit: 'RC' };
+  if (c.includes('farlight') || n.includes('farlight')) return { name: 'Diamonds', icon: '💎', unit: 'Diamonds' };
+  if (c.includes('wildrift') || n.includes('wild rift')) return { name: 'Wild Cores', icon: '💠', unit: 'Wild Cores' };
+
+  return { name: 'Coins', icon: '🪙', unit: 'Coins' };
+}
+
+// Helper: Format topix denomination into a clean, human-readable package title
+function formatTopixPackageName(denomKey, currencyInfo) {
+  const k = String(denomKey || '').trim();
+  if (!k) return `Item Pack`;
+
+  // If key already contains alphabetic description (e.g. "Weekly Membership", "300 Robux", "First Purchase Pack")
+  if (/[a-zA-Z]/.test(k)) {
+    return k;
+  }
+
+  // Pure numeric key (e.g. "60", "325", "115")
+  const num = parseInt(k, 10);
+  if (!isNaN(num) && num > 0) {
+    return `${k} ${currencyInfo.name} ${currencyInfo.icon}`;
+  }
+
+  return `${k} ${currencyInfo.name}`;
+}
+
+// Helper: Extract numeric amount from denom key
+function parseTopixAmount(denomKey) {
+  const k = String(denomKey || '').trim();
+  const match = k.match(/(\d+)/);
+  if (match) {
+    return parseInt(match[1], 10);
+  }
+  return 1;
+}
+
+// 9. 1-Click Auto Import Product from Topix with All Packs & Exact Names
+app.post('/api/admin/topix/auto-import', requireAdminAuth, async (req, res) => {
+  try {
+    const { gameCode, name, image, category } = req.body;
+    if (!gameCode) {
+      return res.status(400).json({ success: false, error: 'Topix Game Code is required' });
+    }
+
+    const code = String(gameCode).trim();
+    const gameName = String(name || code).trim();
+    const cleanId = code.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+
+    // 1. Fetch live denominations & field requirements in parallel from Topix
+    let denoms = {};
+    let reqMeta = null;
+    try {
+      const [priceRes, fieldsRes] = await Promise.all([
+        topix.getPricelist(code),
+        fetchTopixGameRequirements(code)
+      ]);
+      if (priceRes && typeof priceRes === 'object' && !priceRes.code) {
+        denoms = priceRes;
+      }
+      if (fieldsRes && fieldsRes.found) {
+        reqMeta = fieldsRes;
+      }
+    } catch (e) {
+      console.warn(`[Auto-Import] Failed to fetch Topix data for ${code}:`, e.message);
+    }
+
+    // 2. Determine currency info, saved profit margin, & Topix requirements
+    const currencyInfo = getGameCurrencyInfo(code, gameName);
+    const savedMargin = Number(await db.getSetting('defaultProfitPercent', 15)) || 15;
+    const isVoucher = reqMeta ? reqMeta.isVoucher : false;
+    const requiresZone = reqMeta ? reqMeta.requiresZone : (code.includes('mlbb') || code.includes('genshin') || code.includes('honkai') || code.includes('tower'));
+    const requiresCharname = reqMeta ? reqMeta.requiresCharname : false;
+    const requiredFields = reqMeta ? reqMeta.requiredFields : (isVoucher ? [] : (requiresZone ? ['userid', 'serverid'] : ['userid']));
+    const inputSchema = reqMeta ? reqMeta.inputSchema : [];
+    const flowType = reqMeta ? reqMeta.flowType : (isVoucher ? 'Voucher Code' : (requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up'));
+
+    // 3. Build ALL packages from wholesale denoms
+    const denomEntries = Object.entries(denoms);
+    let packages = [];
+
+    if (denomEntries.length > 0) {
+      packages = denomEntries.map(([k, val], idx) => {
+        const wholesalePrice = Number(val) || 1.00;
+        const retailPrice = Math.max(0.01, Number((wholesalePrice * (1 + savedMargin / 100)).toFixed(2)));
+        const packName = formatTopixPackageName(k, currencyInfo);
+        const amount = parseTopixAmount(k);
+
+        return {
+          id: `${cleanId}-p${idx + 1}`,
+          denom: k,
+          name: packName,
+          amount: amount,
+          price: retailPrice,
+          rawPrice: wholesalePrice,
+          basePrice: wholesalePrice,
+          profitPercent: savedMargin,
+          discount: idx === 1 ? '5% OFF' : idx === 2 ? 'Hot' : idx === 3 ? 'Best Value' : idx === 4 ? 'Popular' : null
+        };
+      });
+    } else {
+      packages = [
+        {
+          id: `${cleanId}-p1`,
+          denom: '100',
+          name: `100 ${currencyInfo.name} ${currencyInfo.icon}`,
+          amount: 100,
+          price: 1.25,
+          rawPrice: 1.00,
+          basePrice: 1.00,
+          profitPercent: savedMargin,
+          discount: null
+        }
+      ];
+    }
+
+    const created = await db.addGame({
+      id: cleanId,
+      name: gameName,
+      category: category || (isVoucher ? 'gift_cards' : 'popular'),
+      publisher: 'Official Publisher',
+      type: flowType,
+      badge: 'Popular',
+      requiresZone,
+      requiresCharname,
+      isVoucher,
+      requiredFields,
+      inputSchema,
+      fieldNotes: reqMeta ? reqMeta.fieldNotes : '',
+      topixGameCode: code,
+      image: image || 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80',
+      coverArt: image || 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80',
+      currencyName: `${currencyInfo.name} ${currencyInfo.icon}`,
+      packages: packages
+    });
+
+    res.json({
+      success: true,
+      message: `Successfully imported "${created.name}" with all ${packages.length} packages!`,
+      game: created,
+      packagesCount: packages.length
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== ADMIN PRICE SYNC & LIVE TOPIX AUTO-RATE ENGINE ====================
+const DEFAULT_AUTO_SYNC_CONFIG = {
+  enabled: false,
+  intervalMinutes: 60,
+  lastRunAt: null,
+  nextRunAt: null,
+  lastTrigger: null,
+  lastStatus: 'never_run',
+  lastError: null,
+  lastSummary: null
+};
+
+function clampAutoSyncMinutes(val) {
+  const n = parseInt(val, 10);
+  if (isNaN(n)) return 60;
+  return Math.min(1440, Math.max(1, n));
+}
+
+async function getAutoSyncConfig() {
+  const saved = await db.getSetting('auto_rate_sync_config', null);
+  const cfg = {
+    ...DEFAULT_AUTO_SYNC_CONFIG,
+    ...(saved && typeof saved === 'object' ? saved : {})
+  };
+  cfg.enabled = Boolean(cfg.enabled);
+  cfg.intervalMinutes = clampAutoSyncMinutes(cfg.intervalMinutes);
+  if (cfg.enabled && !cfg.nextRunAt) {
+    const baseMs = cfg.lastRunAt ? new Date(cfg.lastRunAt).getTime() : Date.now();
+    cfg.nextRunAt = new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + cfg.intervalMinutes * 60 * 1000).toISOString();
+  } else if (!cfg.enabled) {
+    cfg.nextRunAt = null;
+  }
+  return cfg;
+}
+
+function isTopixRateLimitResponse(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (Number(data.code) === 429) return true;
+  const msg = String(data.message || data.error || data.detail || '');
+  return /rate\s*limit|too\s*many|throttle/i.test(msg);
+}
+
+function isValidTopixPricelist(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  if (data.code && Number(data.code) >= 400) return false;
+  return Object.entries(data).some(([k, v]) => {
+    if (['code', 'status', 'message', 'error', 'detail'].includes(String(k).toLowerCase())) return false;
+    return Number.isFinite(Number(v)) && Number(v) > 0;
+  });
+}
+
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
+  const pricelistsByGameId = {};
+  const failedCodes = [];
+  let topixFetchedCount = 0;
+  let rateLimited = false;
+
+  if (!TOPIX_CONFIG.apiKey || !Array.isArray(games) || games.length === 0) {
+    return { pricelistsByGameId, failedCodes, topixFetchedCount, rateLimited };
+  }
+
+  const codeToGames = new Map();
+  for (const g of games) {
+    if (!g || !g.id) continue;
+    const cleanId = String(g.id).trim().toLowerCase();
+    const topixCode = String(g.topixGameCode || TOPIX_GAME_MAP[cleanId] || cleanId).trim();
+    if (!topixCode) continue;
+    if (!codeToGames.has(topixCode)) codeToGames.set(topixCode, []);
+    codeToGames.get(topixCode).push(cleanId);
+  }
+
+  // Pace requests sequentially instead of bursting Promise.all so Topix API rate limits aren't tripped
+  const entries = Array.from(codeToGames.entries());
+  for (let i = 0; i < entries.length; i++) {
+    const [code, gameIds] = entries[i];
+    if (i > 0 && delayMs > 0) {
+      await sleepMs(delayMs);
+    }
+    try {
+      let data = await topix.getPricelist(code);
+      if (isTopixRateLimitResponse(data)) {
+        rateLimited = true;
+        await sleepMs(1600);
+        data = await topix.getPricelist(code);
+      }
+      if (isValidTopixPricelist(data)) {
+        topixFetchedCount++;
+        pricelistsByGameId[code.toLowerCase()] = data;
+        for (const gid of gameIds) {
+          pricelistsByGameId[gid] = data;
+        }
+      } else {
+        if (isTopixRateLimitResponse(data)) rateLimited = true;
+        failedCodes.push(code);
+      }
+    } catch (e) {
+      failedCodes.push(code);
+    }
+  }
+
+  return { pricelistsByGameId, failedCodes, topixFetchedCount, rateLimited };
+}
+
+let isAutoRateSyncRunning = false;
+
+async function runLiveTopixRateSync({
+  gameId = 'all',
+  profitPercent = null,
+  actor = 'Admin',
+  trigger = 'manual',
+  persist = true,
+  updateRetailPrices = true,
+  live = true
+} = {}) {
+  const margin = (profitPercent !== null && profitPercent !== undefined && !isNaN(parseFloat(profitPercent)))
+    ? parseFloat(profitPercent)
+    : (Number(await db.getSetting('defaultProfitPercent', 15)) || 0);
+
+  const scopeGameId = gameId && gameId !== 'all' ? String(gameId).trim().toLowerCase() : 'all';
+  const targetGames = scopeGameId === 'all'
+    ? await db.getGames(true)
+    : [await db.getGame(scopeGameId)].filter(Boolean);
+
+  const fetchResult = (live && TOPIX_CONFIG.apiKey)
+    ? await fetchTopixPricelistsForGames(targetGames)
+    : { pricelistsByGameId: {}, failedCodes: [], topixFetchedCount: 0 };
+
+  if (persist) {
+    const syncResult = await db.syncCatalogWithTopixRates({
+      gameId: scopeGameId,
+      profitPercent: margin,
+      pricelistsByGameId: fetchResult.pricelistsByGameId,
+      updateRetailPrices
+    });
+
+    const summary = {
+      updatedPackagesCount: syncResult.updatedCount,
+      syncedGamesCount: syncResult.syncedGamesCount,
+      liveMatchedCount: syncResult.liveMatchedCount,
+      rawChangedCount: syncResult.rawChangedCount,
+      topixGamesFetched: fetchResult.topixFetchedCount,
+      failedCodes: fetchResult.failedCodes,
+      rateLimited: Boolean(fetchResult.rateLimited),
+      profitPercent: margin,
+      updateRetailPrices,
+      syncedAt: syncResult.syncedAt
+    };
+
+    const currentAuto = await getAutoSyncConfig();
+    const mins = clampAutoSyncMinutes(currentAuto.intervalMinutes);
+    const hasTopixKey = Boolean(TOPIX_CONFIG.apiKey);
+    const isFailedLiveFetch = live && hasTopixKey && targetGames.length > 0 && fetchResult.topixFetchedCount === 0;
+    const nextRunMs = currentAuto.enabled
+      ? (isFailedLiveFetch ? Date.now() + Math.min(mins * 60 * 1000, 5 * 60 * 1000) : Date.now() + mins * 60 * 1000)
+      : null;
+
+    await db.setSetting('auto_rate_sync_config', {
+      ...currentAuto,
+      lastRunAt: syncResult.syncedAt,
+      nextRunAt: nextRunMs ? new Date(nextRunMs).toISOString() : null,
+      lastTrigger: trigger,
+      lastStatus: fetchResult.rateLimited
+        ? 'rate_limited'
+        : (fetchResult.topixFetchedCount > 0 || !hasTopixKey || !live ? 'success' : 'fallback_used'),
+      lastError: isFailedLiveFetch
+        ? (fetchResult.rateLimited ? 'Topix API rate limit hit; retrying shortly' : 'Topix rates unavailable; used stored Raw Price')
+        : null,
+      lastSummary: summary
+    });
+
+    await db.logAuditEvent({
+      action: trigger === 'auto_scheduler' || trigger === 'cron' || trigger === 'request_catchup' ? 'AUTO_RATE_SYNC' : 'PRICE_SYNC_LIVE_TOPIX',
+      category: 'Prices',
+      actor,
+      details: `${trigger}: synced ${syncResult.liveMatchedCount}/${syncResult.updatedCount} live Topix raw prices (${syncResult.rawChangedCount} changed) at +${margin}% margin`,
+      metadata: summary
+    });
+
+    return {
+      ...summary,
+      scope: scopeGameId,
+      preview: syncResult.items
+    };
+  }
+
+  // Side-effect-free live preview using Topix API rates -> rawPrice column
+  const preview = [];
+  let liveMatchedCount = 0;
+  let rawChangedCount = 0;
+
+  for (const g of targetGames) {
+    if (!g || !Array.isArray(g.packages)) continue;
+    const cleanId = String(g.id).trim().toLowerCase();
+    const topixKey = g.topixGameCode ? String(g.topixGameCode).trim().toLowerCase() : null;
+    const pricelist = fetchResult.pricelistsByGameId[cleanId] || (topixKey ? fetchResult.pricelistsByGameId[topixKey] : null) || null;
+
+    for (const p of g.packages) {
+      const previousRaw = db.resolvePackageRawPrice(p);
+      const match = pricelist ? db.findWholesaleMatch(p, pricelist) : null;
+      let rawPrice = previousRaw;
+      let rawSource = 'stored_fallback';
+      let rawChanged = false;
+
+      if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
+        rawPrice = db.normalizeRawRate(match.rawPrice);
+        rawSource = 'topix_live';
+        rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
+        liveMatchedCount++;
+        if (rawChanged) rawChangedCount++;
+      }
+
+      const currentPrice = Number(p.price) || rawPrice;
+      const newPrice = db.computeRetailFromRaw(rawPrice, margin);
+      const profitAmount = Number((newPrice - rawPrice).toFixed(2));
+      const priceDiff = Number((newPrice - currentPrice).toFixed(2));
+
+      preview.push({
+        gameId: g.id,
+        gameName: g.name,
+        topixCode: g.topixGameCode || null,
+        packageId: p.id,
+        packageName: p.name,
+        denom: p.denom,
+        rawPrice,
+        previousRawPrice: previousRaw,
+        rawSource,
+        rawChanged,
+        basePrice: rawPrice,
+        currentPrice: Number(currentPrice.toFixed(2)),
+        profitPercent: margin,
+        newPrice,
+        profitAmount,
+        priceDiff
+      });
+    }
+  }
+
+  return {
+    profitPercent: margin,
+    scope: scopeGameId,
+    totalItems: preview.length,
+    liveMatchedCount,
+    rawChangedCount,
+    topixGamesFetched: fetchResult.topixFetchedCount,
+    failedCodes: fetchResult.failedCodes,
+    preview
+  };
+}
+
+let autoRateSyncTimer = null;
+
+async function maybeRunDueAutoRateSync(trigger = 'auto_scheduler', { force = false } = {}) {
+  if (isAutoRateSyncRunning) return { skipped: true, reason: 'already_running' };
+  const cfg = await getAutoSyncConfig();
+  if (!cfg.enabled) return { skipped: true, reason: 'disabled', cfg };
+
+  const intervalMs = clampAutoSyncMinutes(cfg.intervalMinutes) * 60 * 1000;
+  const nextRunMs = cfg.nextRunAt ? new Date(cfg.nextRunAt).getTime() : 0;
+  const lastRunMs = cfg.lastRunAt ? new Date(cfg.lastRunAt).getTime() : 0;
+  const isDue = force ||
+    !cfg.lastRunAt ||
+    (nextRunMs > 0 ? Date.now() >= nextRunMs : (Date.now() - lastRunMs >= intervalMs));
+
+  if (!isDue) {
+    return { skipped: true, reason: 'not_due', cfg };
+  }
+
+  isAutoRateSyncRunning = true;
+  try {
+    await db.ensureReady();
+    const result = await runLiveTopixRateSync({
+      gameId: 'all',
+      profitPercent: null,
+      actor: trigger === 'cron' ? 'HourlyCron' : 'AutoRateUpdater',
+      trigger,
+      persist: true,
+      updateRetailPrices: true,
+      live: true
+    });
+    const updatedCfg = await getAutoSyncConfig();
+    return { skipped: false, result, cfg: updatedCfg };
+  } catch (e) {
+    console.error('[AutoRateSync] Scheduled sync error:', e.message);
+    const cur = await getAutoSyncConfig();
+    await db.setSetting('auto_rate_sync_config', {
+      ...cur,
+      lastStatus: 'error',
+      lastError: e.message,
+      nextRunAt: new Date(Date.now() + Math.min(intervalMs, 5 * 60 * 1000)).toISOString()
+    });
+    return { skipped: false, error: e.message, cfg: await getAutoSyncConfig() };
+  } finally {
+    isAutoRateSyncRunning = false;
+  }
+}
+
+async function rescheduleAutoRateSync() {
+  if (autoRateSyncTimer) {
+    clearInterval(autoRateSyncTimer);
+    autoRateSyncTimer = null;
+  }
+  const cfg = await getAutoSyncConfig();
+  if (!cfg.enabled) return cfg;
+
+  // Poll every 25s and trigger strictly when Date.now() >= nextRunAt (survives OS sleep & keeps exact cadence)
+  autoRateSyncTimer = setInterval(() => {
+    maybeRunDueAutoRateSync('auto_scheduler').catch(() => {});
+  }, 25000);
+  if (typeof autoRateSyncTimer.unref === 'function') {
+    autoRateSyncTimer.unref();
+  }
+
+  // Catch up immediately in background if already overdue at startup
+  maybeRunDueAutoRateSync('auto_scheduler').catch(() => {});
+  return cfg;
+}
+
+// 1. Get Price Sync Settings (Default profit margin % & auto-rate scheduler status)
+app.get('/api/admin/price-sync/settings', requireAdminAuth, async (req, res) => {
+  try {
+    const defaultProfitPercent = await db.getSetting('defaultProfitPercent', 15);
+    const autoSync = await getAutoSyncConfig();
+    res.json({
+      success: true,
+      defaultProfitPercent: Number(defaultProfitPercent),
+      topixConfigured: Boolean(TOPIX_CONFIG.apiKey),
+      autoSync
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 1B. Configure Auto Rate Update Scheduler (saves interval/margin, runs immediately on enable/save if requested or due)
+app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res) => {
+  try {
+    const enabled = Boolean(req.body.enabled);
+    const intervalMinutes = clampAutoSyncMinutes(req.body.intervalMinutes);
+    const runNow = Boolean(req.body.runNow);
+
+    // Optional profitPercent passed with schedule save so auto-calculator uses exact active margin
+    if (req.body.profitPercent !== undefined && req.body.profitPercent !== null) {
+      const parsedMargin = parseFloat(req.body.profitPercent);
+      if (!isNaN(parsedMargin) && parsedMargin >= 0 && parsedMargin <= 500) {
+        await db.setSetting('defaultProfitPercent', parsedMargin);
+      }
+    }
+
+    const current = await getAutoSyncConfig();
+    const shouldRunImmediately = enabled && (runNow || !current.enabled || !current.lastRunAt);
+    const nextConfig = {
+      ...current,
+      enabled,
+      intervalMinutes,
+      nextRunAt: enabled
+        ? new Date(Date.now() + intervalMinutes * 60 * 1000).toISOString()
+        : null,
+      lastError: enabled ? null : current.lastError
+    };
+    await db.setSetting('auto_rate_sync_config', nextConfig);
+
+    let syncSummary = null;
+    if (shouldRunImmediately) {
+      const exec = await maybeRunDueAutoRateSync('auto_scheduler', { force: true });
+      syncSummary = exec.result || null;
+    }
+
+    await rescheduleAutoRateSync();
+    const finalAutoConfig = await getAutoSyncConfig();
+    const activeMargin = Number(await db.getSetting('defaultProfitPercent', 15));
+
+    await db.logAuditEvent({
+      action: 'AUTO_RATE_SYNC_CONFIG',
+      category: 'Prices',
+      actor: req.admin?.email || req.admin?.username || 'Admin',
+      details: `${enabled ? 'Enabled' : 'Disabled'} automatic Topix live rate updates (every ${intervalMinutes} min at +${activeMargin}%)`
+    });
+
+    res.json({
+      success: true,
+      message: enabled
+        ? (syncSummary
+          ? `Auto rate updater enabled (every ${intervalMinutes}m at +${activeMargin}%) & synced ${syncSummary.liveMatchedCount || 0} live rates!`
+          : `Auto rate updater active! Runs every ${intervalMinutes}m using +${activeMargin}% margin.`)
+        : 'Automatic rate updates paused.',
+      defaultProfitPercent: activeMargin,
+      syncResult: syncSummary,
+      autoSync: finalAutoConfig
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2. Save Default Profit Margin % (Keeps it locked until changed)
+app.post('/api/admin/price-sync/save-margin', requireAdminAuth, async (req, res) => {
+  try {
+    const margin = parseFloat(req.body.profitPercent);
+    if (isNaN(margin) || margin < 0 || margin > 500) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid profit percentage (0 to 500).' });
+    }
+
+    await db.setSetting('defaultProfitPercent', margin);
+    res.json({
+      success: true,
+      message: `Profit margin locked at ${margin}%! Both manual and hourly Topix auto-updates will use +${margin}%.`,
+      defaultProfitPercent: margin
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 3. Price Sync Preview (Fetches live Topix rates -> rawPrice column -> profit % preview)
+app.get('/api/admin/price-sync/preview', requireAdminAuth, async (req, res) => {
+  try {
+    const margin = parseFloat(req.query.profitPercent !== undefined ? req.query.profitPercent : '15');
+    if (isNaN(margin) || margin < 0) {
+      return res.status(400).json({ success: false, error: 'Valid profit percentage is required' });
+    }
+
+    const scopeGameId = req.query.gameId && req.query.gameId !== 'all' ? req.query.gameId.trim().toLowerCase() : 'all';
+    const live = req.query.live !== '0';
+    const result = await runLiveTopixRateSync({
+      gameId: scopeGameId,
+      profitPercent: margin,
+      persist: false,
+      live
+    });
+
+    res.json({
+      success: true,
+      ...result
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 4. Commit Live Topix Rate Sync (Fetches Topix API -> writes rawPrice column -> calculates Profit % retail price)
+app.post('/api/admin/price-sync', requireAdminAuth, async (req, res) => {
+  try {
+    const rawMargin = req.body.profitPercent;
+    const margin = rawMargin !== undefined && rawMargin !== null ? parseFloat(rawMargin) : Number(await db.getSetting('defaultProfitPercent', 15));
+
+    if (isNaN(margin) || margin < 0) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid profit margin percentage (e.g. 15 for 15%).' });
+    }
+
+    const rawOnly = Boolean(req.body.rawOnly);
+    if (!rawOnly) {
+      await db.setSetting('defaultProfitPercent', margin);
+    }
+
+    const scopeGameId = req.body.gameId && req.body.gameId !== 'all' ? String(req.body.gameId).trim().toLowerCase() : 'all';
+    const result = await runLiveTopixRateSync({
+      gameId: scopeGameId,
+      profitPercent: margin,
+      actor: req.admin?.email || req.admin?.username || 'Admin',
+      trigger: rawOnly ? 'manual_raw_fetch' : 'manual_price_sync',
+      persist: true,
+      updateRetailPrices: !rawOnly,
+      live: req.body.live !== false
+    });
+
+    const targetName = scopeGameId !== 'all' ? (await db.getGame(scopeGameId))?.name || scopeGameId : 'all products';
+    const msg = rawOnly
+      ? `Fetched ${result.liveMatchedCount} live Topix rates into Raw Price column (${result.rawChangedCount} changed) across ${targetName}!`
+      : `Fetched ${result.liveMatchedCount} live Topix Raw Prices and updated ${result.updatedPackagesCount} retail prices for ${targetName} at +${margin}% profit!`;
+
+    res.json({
+      success: true,
+      message: msg,
+      ...result,
+      autoSync: await getAutoSyncConfig()
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 4B. Cron Webhook Endpoint for Scheduled Hourly Topix Rate Sync (Vercel Cron / External Cron)
+app.all('/api/cron/sync-rates', async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET || process.env.ADMIN_SECRET || '';
+    const authHeader = String(req.get('Authorization') || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const supplied = bearer || req.get('x-cron-secret') || req.query.secret || '';
+
+    if (!cronSecret || !timingSafeCompareText(supplied, cronSecret)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized cron trigger' });
+    }
+
+    const autoSync = await getAutoSyncConfig();
+    const force = req.query.force === '1' || req.query.force === 'true';
+    if (!autoSync.enabled && !force) {
+      return res.json({
+        success: true,
+        skipped: true,
+        message: 'Auto rate update is currently disabled in Admin Price Sync settings.'
+      });
+    }
+
+    if (isAutoRateSyncRunning) {
+      return res.json({ success: true, skipped: true, message: 'Rate sync already in progress' });
+    }
+
+    isAutoRateSyncRunning = true;
+    try {
+      const result = await runLiveTopixRateSync({
+        gameId: 'all',
+        profitPercent: null,
+        actor: 'HourlyCron',
+        trigger: 'cron',
+        persist: true,
+        updateRetailPrices: true,
+        live: true
+      });
+      res.json({
+        success: true,
+        message: `Auto-synced ${result.liveMatchedCount} live Topix Raw Prices (${result.rawChangedCount} changed) at +${result.profitPercent}% margin.`,
+        ...result
+      });
+    } finally {
+      isAutoRateSyncRunning = false;
+    }
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 5. Update Package Raw Price (rawPrice / basePrice)
+app.put('/api/admin/packages/base-price', requireAdminAuth, async (req, res) => {
+  try {
+    const { gameId, packageId, rawPrice, basePrice } = req.body;
+    const rawVal = rawPrice !== undefined && rawPrice !== null ? rawPrice : basePrice;
+    if (!gameId || !packageId || isNaN(Number(rawVal))) {
+      return res.status(400).json({ success: false, error: 'Valid gameId, packageId, and rawPrice are required.' });
+    }
+
+    const updated = await db.updatePackageBasePrice(gameId, packageId, Number(rawVal));
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Game or package not found.' });
+    }
+
+    res.json({
+      success: true,
+      message: 'Package Raw Price updated successfully!',
+      game: updated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== ADMIN PLATFORM SETTINGS & SECURITY ====================
+
+// 1. Get Platform Settings
+app.get('/api/admin/settings', requireAdminAuth, async (req, res) => {
+  try {
+    const settings = await db.getAllSettings();
+    res.json({ success: true, settings });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2. Save Platform Settings
+app.put('/api/admin/settings', requireAdminAuth, async (req, res) => {
+  try {
+    const updated = await db.saveSettings(req.body);
+    res.json({
+      success: true,
+      message: 'Platform settings saved successfully to database!',
+      settings: updated
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 3. Change Admin Password (Salted Scrypt Hash)
+app.post('/api/admin/settings/change-password', requireAdminAuth, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    if (!newPassword || String(newPassword).length < 6) {
+      return res.status(400).json({ success: false, error: 'New password must be at least 6 characters long' });
+    }
+    const validCurrent = await verifyAdminCredential(currentPassword);
+    if (!validCurrent) {
+      return res.status(400).json({ success: false, error: 'Current password is incorrect' });
+    }
+
+    const { salt, hash } = db.hashSecret(newPassword);
+    await db.setSetting('admin_password_hash', hash);
+    await db.setSetting('admin_password_salt', salt);
+    await db.setSetting('admin_password', null);
+
+    await db.logAuditEvent({
+      action: 'ADMIN_PASSWORD_CHANGE',
+      category: 'Settings',
+      details: 'Admin authentication password was changed and hashed securely'
+    });
+
+    res.json({ success: true, message: 'Admin password changed securely! Use your new password on next login.' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 4. Public Platform Settings (Storefront announcement, support links, manual recharge info, maintenance status)
+app.get('/api/settings/public', async (req, res) => {
+  try {
+    const settings = await db.getAllSettings();
+    res.json({
+      success: true,
+      announcement: settings.storefront_announcement || { active: false },
+      support: settings.support_contacts || {},
+      manualTopup: settings.manual_topup_config || {
+        enabled: true,
+        instructions: 'Send your Account ID & Username to the Admin via WhatsApp, Telegram, Discord, or Support Ticket to add funds manually.'
+      },
+      maintenance: settings.maintenance_mode || { active: false },
+      orderPrefix: settings.order_prefix || '1TOPUPZONE'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== ADMIN BULK ORDERS & PROMOTIONS ====================
+
+// Bulk Order Status Update
+app.post('/api/admin/orders/bulk-status', requireAdminAuth, async (req, res) => {
+  try {
+    const { orderIds, status, adminNote } = req.body;
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'No orders selected for bulk action' });
+    }
+    const result = await db.bulkUpdateOrderStatus(orderIds, status, adminNote);
+    res.json({
+      success: true,
+      message: `Updated status to "${status}" for ${result.count} orders`,
+      count: result.count
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 1. Get All Promo Coupons (Admin)
+app.get('/api/admin/coupons', requireAdminAuth, async (req, res) => {
+  try {
+    const coupons = await db.getCoupons();
+    res.json({ success: true, coupons });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 2. Create Promo Coupon (Admin)
+app.post('/api/admin/coupons', requireAdminAuth, async (req, res) => {
+  try {
+    const coupon = await db.createCoupon(req.body);
+    res.json({ success: true, message: `Coupon code "${coupon.code}" created successfully!`, coupon });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+// 3. Toggle Coupon Status (Admin)
+app.patch('/api/admin/coupons/:code/toggle', requireAdminAuth, async (req, res) => {
+  try {
+    const updated = await db.toggleCoupon(req.params.code);
+    if (!updated) return res.status(404).json({ success: false, error: 'Coupon not found' });
+    res.json({ success: true, message: `Coupon ${updated.code} is now ${updated.isActive ? 'Active' : 'Disabled'}`, coupon: updated });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 4. Delete Coupon (Admin)
+app.delete('/api/admin/coupons/:code', requireAdminAuth, async (req, res) => {
+  try {
+    await db.deleteCoupon(req.params.code);
+    res.json({ success: true, message: `Coupon code ${req.params.code.toUpperCase()} deleted` });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 5. Validate Promo Coupon (Public / Storefront)
+app.post('/api/coupons/validate', async (req, res) => {
+  try {
+    const { code, amount } = req.body;
+    if (!code) return res.status(400).json({ success: false, error: 'Promo coupon code is required' });
+    const result = await db.validateCoupon(code, Number(amount) || 0);
+    if (!result.valid) {
+      return res.status(400).json({ success: false, error: result.error });
+    }
+    res.json({ success: true, ...result });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// ==================== CUSTOMER / PUBLIC REST APIS ====================
+
+// 1. Get Game Catalog (Dynamic from Database)
+app.get('/api/games', async (req, res) => {
+  const { category, search } = req.query;
+  const allGames = await db.getGames();
+  let results = allGames;
+
+  if (category && category !== 'all') {
+    results = results.filter(g => g.category === category || (category === 'player_id' && g.type && g.type.includes('Player ID')));
+  }
+
+  if (search) {
+    const q = search.toLowerCase();
+    results = results.filter(g => (g.name && g.name.toLowerCase().includes(q)) || (g.publisher && g.publisher.toLowerCase().includes(q)));
+  }
+
+  res.json({
+    success: true,
+    total: results.length,
+    games: results
+  });
+});
+
+// 2. Get Single Game Details (Dynamic from Database)
+app.get('/api/games/:id', async (req, res) => {
+  const game = await db.getGame(req.params.id);
+  if (!game) {
+    return res.status(404).json({ success: false, error: 'Game not found' });
+  }
+  res.json({ success: true, game });
+});
+
+// 3. User Validation API (/api/player/verify & /api/verify-id)
+// Implements Topix Reseller API /checkid with keep-alive, short-lived cache, and non-blocking logging
+const verifyCache = new Map();
+const verifyInFlight = new Map();
+const VERIFY_CACHE_TTL_MS = 2 * 60 * 1000;
+const MAX_VERIFY_CACHE_ENTRIES = 500;
+
+function getCachedVerification(key) {
+  const hit = verifyCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    verifyCache.delete(key);
+    return null;
+  }
+  return hit.player;
+}
+
+function setCachedVerification(key, playerObj) {
+  if (verifyCache.size >= MAX_VERIFY_CACHE_ENTRIES) {
+    const oldestKey = verifyCache.keys().next().value;
+    if (oldestKey) verifyCache.delete(oldestKey);
+  }
+  verifyCache.set(key, { player: playerObj, expiresAt: Date.now() + VERIFY_CACHE_TTL_MS });
+}
+
+async function handleVerifyPlayer(req, res) {
+  const { gameId, playerId, zoneId, charname } = req.body;
+
+  const game = await db.getGame(gameId);
+  if (game && game.isVoucher) {
+    return res.status(400).json({
+      success: false,
+      error: 'This product delivers an instant digital voucher/PIN and does not require Player ID verification.'
+    });
+  }
+
+  const schema = (game && Array.isArray(game.inputSchema)) ? game.inputSchema : [];
+  const serverField = schema.find(f => f.key === 'serverid');
+  const charField = schema.find(f => f.key === 'charname');
+  const needsZone = Boolean(serverField ? serverField.required !== false : (game && game.requiresZone));
+  const needsChar = Boolean(charField ? charField.required !== false : (game && game.requiresCharname));
+
+  if (!playerId || String(playerId).trim().length < 3) {
+    return res.status(400).json({
+      success: false,
+      error: 'Please enter a valid User ID / Player ID'
+    });
+  }
+
+  if (needsZone && (!zoneId || String(zoneId).trim().length < 1)) {
+    const label = serverField ? serverField.label : 'Zone / Server ID';
+    return res.status(400).json({
+      success: false,
+      error: `${label} is required for ${game ? game.name : 'this game'}`
+    });
+  }
+
+  if (needsChar && (!charname || String(charname).trim().length < 1)) {
+    const label = charField ? charField.label : 'Character Name';
+    return res.status(400).json({
+      success: false,
+      error: `${label} is required for ${game ? game.name : 'this game'}`
+    });
+  }
+
+  const cleanPlayerId = String(playerId).trim();
+  const cleanZoneId = zoneId ? String(zoneId).trim() : null;
+
+  // Real In-Game ID Verification via Topix Reseller API
+  const topixGameCode = (game && game.topixGameCode) || TOPIX_GAME_MAP[gameId] || gameId;
+  if (!TOPIX_CONFIG.apiKey) {
+    return res.status(500).json({
+      success: false,
+      error: 'Publisher verification service not configured.'
+    });
+  }
+
+  const cacheKey = `${topixGameCode}:${cleanPlayerId}:${cleanZoneId || ''}`;
+  const cachedPlayer = getCachedVerification(cacheKey);
+  if (cachedPlayer) {
+    return res.json({
+      success: true,
+      verified: true,
+      cached: true,
+      player: cachedPlayer,
+      data: cachedPlayer
+    });
+  }
+
+  try {
+    let topixPromise = verifyInFlight.get(cacheKey);
+    if (!topixPromise) {
+      console.log(`[Topix checkid] Validating ${topixGameCode} user ${cleanPlayerId} (zone: ${cleanZoneId || 'none'})...`);
+      topixPromise = topix.checkId({
+        game: topixGameCode,
+        userid: cleanPlayerId,
+        serverid: cleanZoneId,
+        charname: charname || undefined
+      }).finally(() => {
+        verifyInFlight.delete(cacheKey);
+      });
+      verifyInFlight.set(cacheKey, topixPromise);
+    }
+
+    const topixRes = await topixPromise;
+
+    // Non-blocking audit log so customer gets IGN immediately after Topix responds
+    db.logTopixEvent('checkid', { game: topixGameCode, userid: cleanPlayerId, serverid: cleanZoneId }, topixRes)
+      .catch(err => console.warn('[Topix log] non-blocking warning:', err.message));
+
+    if (topixRes && (topixRes.code === '200' || topixRes.code === 200) && topixRes.username) {
+      const playerObj = {
+        gameId,
+        playerId: cleanPlayerId,
+        zoneId: cleanZoneId || 'Global Server',
+        ign: topixRes.username,
+        region: topixRes.region || topixRes.message || 'Official Publisher Server',
+        avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanPlayerId}`,
+        verifiedAt: new Date().toISOString()
+      };
+      setCachedVerification(cacheKey, playerObj);
+      return res.json({
+        success: true,
+        verified: true,
+        player: playerObj,
+        data: playerObj
+      });
+    } else if (topixRes && (topixRes.code === 504 || topixRes.code === '504')) {
+      return res.status(504).json({
+        success: false,
+        error: topixRes.message || 'Publisher verification gateway timed out. Please try again.'
+      });
+    } else {
+      const errMsg = (topixRes && topixRes.message && typeof topixRes.message === 'string' && !topixRes.message.includes('error code:'))
+        ? topixRes.message
+        : 'Player ID / User ID not found on official publisher server. Please verify your in-game details.';
+      return res.status(404).json({
+        success: false,
+        error: errMsg
+      });
+    }
+  } catch (apiErr) {
+    console.error('[Topix checkid] Network / Gateway Error:', apiErr.message);
+    return res.status(502).json({
+      success: false,
+      error: 'Publisher verification gateway temporarily unavailable. Please verify your details and try again.'
+    });
+  }
+}
+
+app.post('/api/player/verify', checkoutLimiter, handleVerifyPlayer);
+app.post('/api/verify-id', checkoutLimiter, handleVerifyPlayer);
+
+// ==================== CUSTOMER AUTHENTICATION REST APIS ====================
+function isHttpsRequest(req) {
+  const proto = String(req.get('x-forwarded-proto') || req.protocol || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.secure || proto === 'https');
+}
+
+function setCustomerAuthCookie(req, res, token) {
+  const maxAge = 7 * 24 * 60 * 60;
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `1topup_cust_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureFlag}`);
+}
+
+function clearCustomerAuthCookie(req, res) {
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `1topup_cust_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`);
+}
+
+app.post('/api/auth/register', customerAuthLimiter, async (req, res) => {
+  try {
+    const { username, email, password } = req.body;
+    const user = await db.registerCustomer({ username, email, password });
+    const token = crypto.randomBytes(32).toString('hex');
+    const session = {
+      token,
+      userId: user.id,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    await db.insertUserSession(session);
+    setCustomerAuthCookie(req, res, token);
+    res.json({
+      success: true,
+      message: 'Account created and signed in!',
+      token,
+      user: { ...user, isAdmin: isAuthorizedAdminEmail(user.email) }
+    });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+async function ensureAdminStorefrontAccount(email, password) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const base = (cleanEmail.split('@')[0] || 'admin').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20) || 'admin';
+  const baseValid = base.length >= 3 ? base : `admin_${base}`;
+  const candidates = [
+    baseValid,
+    `${baseValid.slice(0, 24)}_${Math.floor(1000 + Math.random() * 9000)}`
+  ];
+  for (const candidate of candidates) {
+    const taken = await db.getUserByEmailOrUsername(candidate);
+    if (!taken) {
+      return db.registerCustomer({ username: candidate, email: cleanEmail, password });
+    }
+  }
+  return db.registerCustomer({
+    username: `admin_${Date.now().toString().slice(-6)}`,
+    email: cleanEmail,
+    password
+  });
+}
+
+app.post('/api/auth/login', customerAuthLimiter, async (req, res) => {
+  try {
+    const identifier = String(req.body.identifier || req.body.email || req.body.username || '').trim();
+    const password = req.body.password;
+    if (!identifier || !password) {
+      return res.status(400).json({ success: false, error: 'Email/username and password are required' });
+    }
+
+    let result = await db.authenticateCustomer(identifier, password);
+
+    // Allow the authorized ADMIN_EMAIL owner to sign in on the storefront using ADMIN_PASSWORD too
+    if (!result.success && getAllowedAdminEmails().size > 0) {
+      const existing = await db.getUserByEmailOrUsername(identifier);
+      const isSuspended = existing && (existing.status || '').toLowerCase() === 'suspended';
+      if (existing && !isSuspended && isAuthorizedAdminEmail(existing.email)) {
+        if (await verifyAdminCredential(password)) {
+          result = { success: true, user: db.sanitizeUser(existing) };
+        }
+      } else if (!existing && isAuthorizedAdminEmail(identifier)) {
+        if (await verifyAdminCredential(password)) {
+          const provisioned = await ensureAdminStorefrontAccount(identifier, password);
+          result = { success: true, user: provisioned };
+        }
+      }
+    }
+
+    if (!result.success) {
+      return res.status(401).json({ success: false, error: result.error });
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    const session = {
+      token,
+      userId: result.user.id,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    };
+    await db.insertUserSession(session);
+    setCustomerAuthCookie(req, res, token);
+    res.json({
+      success: true,
+      message: 'Signed in successfully!',
+      token,
+      user: { ...result.user, isAdmin: isAuthorizedAdminEmail(result.user.email) }
+    });
+  } catch (e) {
+    const status = /Database connection unavailable/i.test(e.message) ? 503 : 500;
+    res.status(status).json({ success: false, error: e.message });
+  }
+});
+
+app.post('/api/auth/change-password', requireCustomerAuth, customerAuthLimiter, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    await db.changeCustomerPassword(req.user.id, currentPassword, newPassword, req.customerToken);
+    res.json({ success: true, message: 'Password updated successfully!' });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const auth = await getCustomerFromRequest(req);
+  if (auth && auth.token) {
+    await db.deleteUserSession(auth.token);
+  }
+  clearCustomerAuthCookie(req, res);
+  res.json({ success: true, message: 'Signed out successfully' });
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  const auth = await getCustomerFromRequest(req);
+  if (!auth) {
+    return res.json({ success: true, authenticated: false, user: null });
+  }
+  const userStats = await db.getUserStats(auth.user.id);
+  res.json({
+    success: true,
+    authenticated: true,
+    user: {
+      ...auth.user,
+      isAdmin: isAuthorizedAdminEmail(auth.user.email),
+      orderCount: userStats.orderCount || 0,
+      totalSpent: userStats.totalSpent || 0
+    }
+  });
+});
+
+// ==================== CUSTOMER SUPPORT TICKETS & CONTACT ====================
+app.post('/api/tickets', checkoutLimiter, async (req, res) => {
+  try {
+    const auth = await getCustomerFromRequest(req);
+    const { name, email, subject, category, message } = req.body;
+    const ticket = await db.createTicket({
+      userId: auth ? auth.user.id : null,
+      name: name || (auth ? auth.user.username : 'Guest Visitor'),
+      email: email || (auth ? auth.user.email : ''),
+      subject: subject || 'Contact Inquiry',
+      category: category || 'General Inquiry',
+      message
+    });
+    res.json({ success: true, message: `Support ticket #${ticket.id} submitted!`, ticket });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
+app.get('/api/tickets', requireCustomerAuth, async (req, res) => {
+  try {
+    const tickets = await db.getTickets({ userId: req.user.id, limit: 50 });
+    res.json({ success: true, tickets });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// 4. Create Top-Up Order API (Authenticated, Atomic Balance Deduction, Server-Side Coupon & Strict Gateway Handling)
+app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req, res) => {
+  try {
+    const settings = await db.getAllSettings();
+    if (settings.maintenance_mode && settings.maintenance_mode.active) {
+      return res.status(503).json({
+        success: false,
+        error: settings.maintenance_mode.message || 'Storefront is currently undergoing scheduled maintenance. Please check back shortly.'
+      });
+    }
+
+    const { gameId, playerId, zoneId, ign, charname, couponCode } = req.body;
+    const packId = req.body.packId || req.body.packageId;
+
+    const game = await db.getGame(gameId);
+    if (!game || game.isActive === false) {
+      return res.status(404).json({ success: false, error: 'Selected game is unavailable' });
+    }
+
+    const pack = (game.packages || []).find(p => p.id === packId);
+    if (!pack) {
+      return res.status(404).json({ success: false, error: 'Selected package invalid' });
+    }
+
+    const isVoucher = Boolean(game.isVoucher);
+    const schema = Array.isArray(game.inputSchema) ? game.inputSchema : [];
+    const userField = schema.find(f => f.key === 'userid');
+    const serverField = schema.find(f => f.key === 'serverid');
+    const charField = schema.find(f => f.key === 'charname');
+    const needsUser = !isVoucher && (schema.length === 0 || Boolean(userField && userField.required !== false));
+    const needsZone = !isVoucher && Boolean(serverField ? serverField.required !== false : game.requiresZone);
+    const needsChar = !isVoucher && Boolean(charField ? charField.required !== false : game.requiresCharname);
+
+    const effectivePlayerId = (playerId && String(playerId).trim())
+      ? String(playerId).trim()
+      : (isVoucher ? (req.user.email || req.user.username || req.user.id || 'VOUCHER') : '');
+    const effectiveZoneId = zoneId ? String(zoneId).trim() : '';
+
+    if (needsUser && effectivePlayerId.length < 2) {
+      return res.status(400).json({ success: false, error: `${userField ? userField.label : 'Player ID'} is required` });
+    }
+    if (needsZone && !effectiveZoneId) {
+      return res.status(400).json({ success: false, error: `${serverField ? serverField.label : 'Server / Zone ID'} is required` });
+    }
+    if (needsChar && (!charname || !String(charname).trim())) {
+      return res.status(400).json({ success: false, error: `${charField ? charField.label : 'Character Name'} is required` });
+    }
+
+    const baseAmount = parseFloat(Number(pack.price).toFixed(2));
+    let finalAmount = baseAmount;
+    let appliedCoupon = null;
+
+    if (couponCode && String(couponCode).trim()) {
+      const couponResult = await db.validateCoupon(couponCode, baseAmount);
+      if (!couponResult.valid) {
+        return res.status(400).json({ success: false, error: couponResult.error });
+      }
+      appliedCoupon = couponResult;
+      finalAmount = couponResult.finalAmount;
+    }
+
+    // Atomic wallet balance deduction (prevents double-spend race conditions)
+    const deductedUser = await db.atomicDeductBalance(req.user.id, finalAmount);
+    if (!deductedUser) {
+      const latestUser = await db.getUser(req.user.id);
+      const bal = latestUser ? Number(latestUser.walletBalance).toFixed(2) : '0.00';
+      return res.status(400).json({
+        success: false,
+        error: `Insufficient wallet balance! Current balance is ${bal} USDT, order requires ${finalAmount.toFixed(2)} USDT.`
+      });
+    }
+
+    const walletTxId = `TX-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+    await db.insertTransaction({
+      id: walletTxId,
+      userId: req.user.id,
+      type: 'Debit',
+      title: `${game.name} Top-Up (${pack.name})${appliedCoupon ? ` [Coupon: ${appliedCoupon.code}]` : ''}`,
+      amount: finalAmount,
+      currency: 'USDT',
+      status: 'Completed'
+    });
+
+    if (appliedCoupon) {
+      await db.incrementCouponUsage(appliedCoupon.code);
+    }
+
+    const newOrderId = generate1TopupZoneOrderId();
+    const reference = newOrderId;
+    const topixGameCode = game.topixGameCode || TOPIX_GAME_MAP[game.id] || game.id;
+    const denom = pack.denom || String(pack.amount);
+
+    let topixOrderId = null;
+    let orderStatus = 'Processing';
+    let topixStatus = 'pending';
+    let apiLatency = '0.9s';
+    let dispatchErrorMsg = null;
+
+    if (TOPIX_CONFIG.apiKey) {
+      try {
+        const startTime = Date.now();
+        console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, game: ${topixGameCode}, denom: ${denom}...`);
+        const topixRes = await topix.submitOrder({
+          game: topixGameCode,
+          userid: isVoucher ? undefined : effectivePlayerId,
+          serverid: (!isVoucher && effectiveZoneId) ? effectiveZoneId : undefined,
+          charname: charname || ign || undefined,
+          denom: denom,
+          reference: reference
+        });
+
+        apiLatency = `${((Date.now() - startTime) / 1000).toFixed(1)}s`;
+        await db.logTopixEvent('submit_order', { reference, game: topixGameCode, denom, userid: playerId }, topixRes);
+
+        if (topixRes && topixRes.status === 'success') {
+          topixOrderId = topixRes.order_id;
+          orderStatus = 'Processing';
+          topixStatus = 'pending';
+        } else {
+          dispatchErrorMsg = (topixRes && topixRes.message) ? topixRes.message : 'Automated fulfillment gateway rejected dispatch.';
+        }
+      } catch (dispatchErr) {
+        console.error('[Wholesale Gateway] Exception:', dispatchErr.message);
+        dispatchErrorMsg = 'Automated fulfillment gateway unreachable.';
+      }
+    } else if (process.env.ALLOW_DEMO_MODE === 'true' && !IS_PRODUCTION) {
+      topixOrderId = `DEMO${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
+      orderStatus = 'Completed';
+      topixStatus = 'successful';
+    } else {
+      dispatchErrorMsg = 'Top-up fulfillment gateway is not configured on this server.';
+    }
+
+    // Refund atomically & fail cleanly if dispatch did not succeed
+    if (dispatchErrorMsg) {
+      const refundedUser = await db.atomicCreditBalance(req.user.id, finalAmount);
+      await db.insertTransaction({
+        userId: req.user.id,
+        type: 'Credit',
+        title: `Auto Refund: Failed Order ${newOrderId}`,
+        amount: finalAmount,
+        currency: 'USDT',
+        status: 'Completed'
+      });
+
+      await db.insertOrder({
+        orderId: newOrderId,
+        reference,
+        topixOrderId: null,
+        userId: req.user.id,
+        gameId: game.id,
+        gameName: game.name,
+        packageTitle: pack.name,
+        amount: finalAmount,
+        currency: 'USDT',
+        playerId: effectivePlayerId,
+        zoneId: effectiveZoneId || null,
+        ign: ign || (isVoucher ? 'Digital Voucher' : 'In-Game User'),
+        paymentMethod: '1Topupzone USDT Wallet',
+        status: 'Failed',
+        topixStatus: 'error',
+        apiLatency,
+        refunded: true,
+        deliverySteps: [
+          { step: 'Order Created & Wallet Debited', status: 'done', timestamp: new Date().toLocaleTimeString() },
+          { step: `Fulfillment Failed & Refunded Automatically: ${dispatchErrorMsg}`, status: 'failed', timestamp: new Date().toLocaleTimeString() }
+        ]
+      });
+
+      return res.status(400).json({
+        success: false,
+        error: `${dispatchErrorMsg} Your ${finalAmount.toFixed(2)} USDT has been automatically refunded to your wallet.`,
+        walletBalance: refundedUser ? refundedUser.walletBalance : deductedUser.walletBalance
+      });
+    }
+
+    const orderRecord = {
+      orderId: newOrderId,
+      reference: reference,
+      topixOrderId: topixOrderId,
+      userId: req.user.id,
+      gameId: game.id,
+      gameName: game.name,
+      packageTitle: pack.name,
+      amount: finalAmount,
+      currency: 'USDT',
+      playerId: effectivePlayerId,
+      zoneId: effectiveZoneId || null,
+      ign: ign || (isVoucher ? 'Digital Voucher' : 'In-Game User'),
+      paymentMethod: '1Topupzone USDT Wallet',
+      status: orderStatus,
+      topixStatus: topixStatus,
+      apiLatency: apiLatency,
+      txHash: walletTxId,
+      refunded: false,
+      deliverySteps: [
+        { step: 'Order Created & Payment Secured from USDT Wallet', status: 'done', timestamp: new Date().toLocaleTimeString() },
+        { step: `Player ID Verified (${ign || 'In-Game User'})`, status: 'done', timestamp: new Date().toLocaleTimeString() },
+        { step: '1Topupzone Direct Gateway Handshake & Dispatch', status: 'done', timestamp: new Date().toLocaleTimeString() },
+        { step: orderStatus === 'Completed' ? `Credited ${pack.name} to Account` : 'Processing via 1Topupzone High-Speed Gateway', status: 'done', timestamp: new Date().toLocaleTimeString() }
+      ]
+    };
+
+    await db.insertOrder(orderRecord);
+    const updatedUser = await db.getUser(req.user.id);
+
+    res.json({
+      success: true,
+      message: orderStatus === 'Completed' ? 'Top-up successfully automated and delivered!' : 'Order submitted and processing for instant delivery!',
+      order: sanitizeOrderForCustomer(orderRecord),
+      walletBalance: updatedUser ? updatedUser.walletBalance : deductedUser.walletBalance
+    });
+  } catch (err) {
+    console.error('[Order Create] Error:', err);
+    res.status(500).json({ success: false, error: 'Order processing error' });
+  }
+});
+
+// 5. Track Order API (/api/orders/:orderId)
+app.get('/api/orders/:orderId', async (req, res) => {
+  const queryId = req.params.orderId.trim();
+  const order = await db.getOrder(queryId);
+
+  if (!order) {
+    return res.status(404).json({ success: false, error: 'Order not found. Please verify your Order ID.' });
+  }
+
+  if (TOPIX_CONFIG.apiKey && order.topixOrderId && order.status === 'Processing') {
+    try {
+      const trackRes = await topix.trackOrder(order.topixOrderId);
+      if (trackRes && trackRes.order_status) {
+        const steps = order.deliverySteps || [];
+        let newStatus = order.status;
+
+        if (trackRes.order_status === 'successful') {
+          newStatus = 'Completed';
+          steps.push({ step: 'Publisher Delivery Verified', status: 'done', timestamp: new Date().toLocaleTimeString() });
+        } else if (trackRes.order_status === 'error' || trackRes.order_status === 'cancelled') {
+          newStatus = trackRes.order_status === 'cancelled' ? 'Cancelled' : 'Failed';
+          steps.push({ step: `Gateway Status: ${trackRes.order_status}`, status: 'failed', timestamp: new Date().toLocaleTimeString() });
+
+          if (!order.refunded && order.userId) {
+            await db.updateOrder(order.orderId, { refunded: true });
+            const refundedUser = await db.atomicCreditBalance(order.userId, order.amount);
+            if (refundedUser) {
+              await db.insertTransaction({
+                userId: refundedUser.id,
+                type: 'Credit',
+                title: `Auto Refund: ${order.gameName} (${order.packageTitle})`,
+                amount: order.amount,
+                currency: 'USDT',
+                status: 'Completed'
+              });
+            }
+          }
+        }
+
+        await db.updateOrder(order.orderId, {
+          status: newStatus,
+          topixStatus: trackRes.order_status,
+          voucher: trackRes.voucher || order.voucher,
+          sn: trackRes.sn || order.sn,
+          deliverySteps: steps
+        });
+      }
+    } catch (e) {
+      console.warn('[Topix track_order] Error polling status:', e.message);
+    }
+  }
+
+  const latest = await db.getOrder(order.orderId);
+  res.json({ success: true, order: sanitizeOrderForCustomer(latest) });
+});
+
+// 6. Get Logged-In Customer Orders
+app.get('/api/orders', requireCustomerAuth, async (req, res) => {
+  const result = await db.getOrders({ userId: req.user.id, limit: 50 });
+  res.json({
+    success: true,
+    total: result.total,
+    orders: (result.orders || []).map(o => sanitizeOrderForCustomer(o))
+  });
+});
+
+// 7. Customer Wallet Balance, Manual Top-Up Info & Ledger API
+app.get('/api/wallet', requireCustomerAuth, async (req, res) => {
+  const [user, userTransactions, settings] = await Promise.all([
+    db.getUser(req.user.id),
+    db.getTransactions(req.user.id, 50),
+    db.getAllSettings()
+  ]);
+
+  res.json({
+    success: true,
+    wallet: {
+      userId: user.id,
+      username: user.username,
+      balance: user.walletBalance,
+      currency: user.currency,
+      transactions: userTransactions,
+      support: settings.support_contacts || {},
+      manualTopup: settings.manual_topup_config || {
+        enabled: true,
+        instructions: 'Send your Account ID & Username to the Admin via WhatsApp, Telegram, Discord, or Support Ticket to add funds manually.'
+      }
+    }
+  });
+});
+
+// 8. Self-Serve Crypto Deposit Endpoint Disabled (Manual Admin Balance Credit Active)
+app.post('/api/wallet/deposit-request', requireCustomerAuth, (req, res) => {
+  return res.status(403).json({
+    success: false,
+    error: 'USDT crypto payment gateway is disabled. Please contact the Admin to add balance to your wallet manually.'
+  });
+});
+
+// Legacy direct instant wallet topup endpoint disabled for production security
+app.post('/api/wallet/topup', requireCustomerAuth, (req, res) => {
+  return res.status(403).json({
+    success: false,
+    error: 'Self-serve wallet top-up is disabled. Please contact the Admin to add balance to your wallet manually.'
+  });
+});
+
+// 9. Real-time Live Stats for Dashboard Widgets (Real Database Metrics Only)
+app.get('/api/stats', async (req, res) => {
+  const [stats, recent] = await Promise.all([
+    db.getOverviewStats(),
+    db.getOrders({ status: 'Completed', limit: 6 })
+  ]);
+
+  const liveFeed = (recent.orders || []).map(o => {
+    const pid = String(o.playerId || '');
+    const maskedId = pid.length > 4 ? `${pid.slice(0, 4)}***` : '***';
+    return {
+      game: o.gameName,
+      pack: o.packageTitle,
+      id: maskedId,
+      time: o.apiLatency || '1.1s'
+    };
+  });
+
+  res.json({
+    success: true,
+    stats: {
+      activeOrders: stats.processingOrders || 0,
+      totalOrdersToday: stats.totalOrders || 0,
+      totalMonthlyVolume: `${Number(stats.totalVolumeUSDT || 0).toFixed(2)} USDT`,
+      apiSuccessRate: stats.totalOrders > 0 ? `${Math.round(((stats.completedOrders || 0) / stats.totalOrders) * 100)}%` : '100%',
+      averageDeliverySpeed: 'Instant',
+      liveFeed
+    }
+  });
+});
+
+// ==================== TOPIX SPECIFIC ADMIN ENDPOINTS (PROTECTED) ====================
+
+// Topix Integration Health & Status (Admin Only)
+app.get('/api/topix/status', requireAdminAuth, (req, res) => {
+  res.json({
+    success: true,
+    provider: 'Topix Reseller API',
+    baseUrl: TOPIX_CONFIG.baseUrl,
+    configured: Boolean(TOPIX_CONFIG.apiKey),
+    domain: TOPIX_CONFIG.domain,
+    prefix: TOPIX_CONFIG.prefix,
+    hasWebhookSecret: Boolean(TOPIX_CONFIG.webhookSecret && !TOPIX_CONFIG.webhookSecret.includes('your_webhook_secret_here'))
+  });
+});
+
+// Topix Reseller Balance Check (Admin Only)
+app.get('/api/topix/balance', requireAdminAuth, async (req, res) => {
+  if (!TOPIX_CONFIG.apiKey) {
+    return res.status(400).json({ success: false, error: 'Topix API key not configured' });
+  }
+
+  try {
+    const data = await topix.getBalance();
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Topix Games Catalog (Admin Only)
+app.get('/api/topix/games', requireAdminAuth, async (req, res) => {
+  if (!TOPIX_CONFIG.apiKey) {
+    return res.json({ success: true, configured: false, games: TOPIX_GAME_MAP });
+  }
+
+  try {
+    const data = await topix.getGamesData();
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Topix Game Input Fields (Admin Only)
+app.get('/api/topix/fields/:game', requireAdminAuth, async (req, res) => {
+  const game = req.params.game;
+  const topixGame = TOPIX_GAME_MAP[game] || game;
+
+  try {
+    const data = await topix.getGameFields(topixGame);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Topix Servers List (Admin Only)
+app.get('/api/topix/servers/:game', requireAdminAuth, async (req, res) => {
+  const game = req.params.game;
+  const topixGame = TOPIX_GAME_MAP[game] || game;
+
+  try {
+    const data = await topix.getServerData(topixGame);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Topix Denominations & Prices (Admin Only)
+app.get('/api/topix/denominations/:game', requireAdminAuth, async (req, res) => {
+  const game = req.params.game;
+  const topixGame = TOPIX_GAME_MAP[game] || game;
+
+  try {
+    const data = await topix.getPricelist(topixGame);
+    res.json({ success: true, denominations: data, currency: 'USD' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Topix Direct Order Tracking (Admin Only)
+app.get('/api/topix/track/:orderId', requireAdminAuth, async (req, res) => {
+  const orderId = req.params.orderId;
+
+  try {
+    const data = await topix.trackOrder(orderId);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Ensure API routes always respond with structured JSON on unexpected errors
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (req.path.startsWith('/api') || req.path.startsWith('/webhook')) {
+    const status = err.status || err.statusCode || 500;
+    return res.status(status).json({ success: false, error: err.message || 'Internal server error' });
+  }
+  next(err);
+});
+
+// ==================== SERVER START ====================
+let DEFAULT_PORT = parseInt(process.env.PORT || '3000', 10);
+
+function startServer(port) {
+  const server = app.listen(port, () => {
+    console.log(`1Topupzone Gaming Platform running at http://localhost:${port}`);
+    console.log(`Database engine initialized [MongoDB Atlas / Fallback Active]`);
+    console.log(`Topix Reseller API Integration initialized [Base: ${TOPIX_CONFIG.baseUrl}, Domain: ${TOPIX_CONFIG.domain}]`);
+    // Warm up keep-alive TLS socket to Topix so first customer IGN check doesn't pay cold TLS latency
+    if (TOPIX_CONFIG.apiKey) {
+      topix.getBalance().catch(() => {});
+    }
+    // Start hourly auto-rate update scheduler if enabled in Admin Price Sync settings
+    db.ensureReady()
+      .then(() => rescheduleAutoRateSync())
+      .catch(err => console.warn('[AutoRateSync] Scheduler init warning:', err.message));
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.log(`Port ${port} is already in use, trying port ${port + 1}...`);
+      startServer(port + 1);
+    } else {
+      console.error('Server error:', err);
+    }
+  });
+}
+
+if (require.main === module) {
+  startServer(DEFAULT_PORT);
+}
+
+module.exports = app;
