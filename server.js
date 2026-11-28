@@ -3552,6 +3552,22 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
+// ==================== TEMP: OUTBOUND IP CHECK (delete after whitelisting) ====================
+app.get('/api/myip', async (req, res) => {
+  try {
+    const result = await new Promise((resolve, reject) => {
+      https.get('https://api.ipify.org?format=json', (r) => {
+        let data = '';
+        r.on('data', chunk => data += chunk);
+        r.on('end', () => resolve(data));
+      }).on('error', reject);
+    });
+    res.json({ outboundIp: JSON.parse(result).ip });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ==================== SERVER START ====================
 let DEFAULT_PORT = parseInt(process.env.PORT || '3000', 10);
 
