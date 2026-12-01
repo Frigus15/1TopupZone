@@ -1,0 +1,217 @@
+import { useCallback, useEffect, useState } from 'react';
+import { adminRequest } from '../../api/admin';
+import { useToast } from '../../context/ToastContext';
+
+export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
+  const { showToast } = useToast();
+  const [status, setStatus] = useState(null);
+  const [games, setGames] = useState([]);
+
+  const [testGameId, setTestGameId] = useState('');
+  const [testPlayerId, setTestPlayerId] = useState('');
+  const [testZoneId, setTestZoneId] = useState('');
+  const [verifyOutput, setVerifyOutput] = useState(null);
+
+  const [denomCode, setDenomCode] = useState('');
+  const [denomOutput, setDenomOutput] = useState('Select a game above and click "Fetch Live Prices" to query Topix wholesale rates.');
+  const [fetchingDenoms, setFetchingDenoms] = useState(false);
+
+  const loadInfo = useCallback(async () => {
+    try {
+      const [st, gRes] = await Promise.all([
+        adminRequest('/api/topix/status', {}, { onUnauthorized }),
+        adminRequest('/api/admin/games', {}, { onUnauthorized }),
+      ]);
+      if (st) setStatus(st);
+      if (gRes?.success && Array.isArray(gRes.games)) {
+        const sorted = [...gRes.games].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+        setGames(sorted);
+        if (sorted.length > 0) {
+          setTestGameId((prev) => prev || sorted[0].id);
+          setDenomCode((prev) => prev || sorted[0].topixGameCode || sorted[0].id);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }, [onUnauthorized]);
+
+  useEffect(() => {
+    loadInfo();
+  }, [loadInfo]);
+
+  async function handleCheckBalance() {
+    try {
+      showToast('Checking live Topix API balance...', 'pink');
+      const res = await adminRequest('/api/topix/balance', {}, { onUnauthorized });
+      if (res.success) {
+        showToast(`Topix Balance: ${res.balance} USD`, 'pink');
+        onBalanceChecked?.(Number(res.balance));
+      }
+    } catch {
+      showToast('Balance query error', 'error');
+    }
+  }
+
+  async function handleVerifyTest(e) {
+    e.preventDefault();
+    setVerifyOutput({ loading: true, text: 'Calling Topix /checkid endpoint...' });
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 12000);
+      const res = await fetch('/api/verify-id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ gameId: testGameId, playerId: testPlayerId.trim(), zoneId: testZoneId.trim() }),
+      });
+      clearTimeout(tid);
+      const data = await res.json();
+      if (data.success && data.player) {
+        setVerifyOutput({
+          ok: true,
+          text: `✓ Validated via Topix • IGN: ${data.player.ign} • Server: ${data.player.region}`,
+        });
+      } else {
+        setVerifyOutput({ ok: false, text: `❌ ${data.error || 'Player ID not found'}` });
+      }
+    } catch (err) {
+      setVerifyOutput({
+        ok: false,
+        text: err.name === 'AbortError' ? '⏱ Verification timed out after 12s' : 'Verification test error',
+      });
+    }
+  }
+
+  async function handleFetchDenoms() {
+    if (!denomCode) return showToast('Please select a game first', 'error');
+    setFetchingDenoms(true);
+    setDenomOutput(`Querying Topix /topix_api_denominations for ${denomCode}...`);
+    try {
+      const data = await adminRequest(`/api/topix/denominations/${encodeURIComponent(denomCode)}`, {}, { onUnauthorized });
+      if (data?.success && data.denominations) {
+        const d = data.denominations;
+        const rawMsg = String(d.message || d.error || d.detail || '');
+        const rateLimited = Number(d.code) === 429 || /rate\s*limit|too\s*many/i.test(rawMsg);
+        if (rateLimited) {
+          setDenomOutput(`⚠️ Rate limit reached: ${rawMsg || 'Too many requests'}\n\n${JSON.stringify(d, null, 2)}`);
+          showToast('Topix API rate limit hit — wait before retrying', 'error');
+        } else {
+          setDenomOutput(`// Fetched ${denomCode} at ${new Date().toLocaleTimeString()}\n${JSON.stringify(d, null, 2)}`);
+          showToast(`Fetched wholesale prices for ${denomCode}`, 'pink');
+        }
+      } else {
+        setDenomOutput(data?.error ? `Error: ${data.error}` : 'Could not load denominations.');
+      }
+    } catch {
+      setDenomOutput('Error querying denominations.');
+    } finally {
+      setFetchingDenoms(false);
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <h3>🌐 Topix Wholesale Gateway</h3>
+          <button type="button" className="neu-btn pink-btn" onClick={handleCheckBalance}>
+            💰 Check Live Topix Balance
+          </button>
+        </div>
+        <div className="subpage-grid-3">
+          <div className="stat-tile">
+            <span className="stat-tile-label">Configured Domain</span>
+            <span style={{ fontWeight: 700 }}>{status?.domain || '-'}</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-tile-label">Order Prefix</span>
+            <span style={{ fontWeight: 700 }}>{status?.prefix || '-'}</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-tile-label">Gateway Mode</span>
+            <span style={{ fontWeight: 700 }}>{status?.configured ? '🟢 Configured (Live)' : '🟡 Demo / Sandbox'}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="subpage-grid-2">
+        <div className="admin-card">
+          <div className="admin-card-head">
+            <h3>🧪 Player ID Check Tester</h3>
+          </div>
+          <form className="subpage-form" onSubmit={handleVerifyTest}>
+            <div>
+              <label>Game</label>
+              <select className="subpage-select" value={testGameId} onChange={(e) => setTestGameId(e.target.value)}>
+                {games.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.topixGameCode || g.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label>Player ID</label>
+              <input className="subpage-input" value={testPlayerId} onChange={(e) => setTestPlayerId(e.target.value)} required />
+            </div>
+            <div>
+              <label>Zone / Server ID (if required)</label>
+              <input className="subpage-input" value={testZoneId} onChange={(e) => setTestZoneId(e.target.value)} />
+            </div>
+            <button type="submit" className="neu-btn primary-btn">Test Verification</button>
+          </form>
+          {verifyOutput && (
+            <div
+              style={{
+                marginTop: '0.85rem',
+                fontSize: '0.84rem',
+                fontWeight: 700,
+                color: verifyOutput.loading ? 'var(--text-muted)' : verifyOutput.ok ? '#059669' : '#DC2626',
+              }}
+            >
+              {verifyOutput.text}
+            </div>
+          )}
+        </div>
+
+        <div className="admin-card">
+          <div className="admin-card-head">
+            <h3>🔍 Wholesale Denominations Inspector</h3>
+          </div>
+          <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '0.85rem', flexWrap: 'wrap' }}>
+            <select
+              className="subpage-select"
+              style={{ flex: 1 }}
+              value={denomCode}
+              onChange={(e) => setDenomCode(e.target.value)}
+            >
+              {games.map((g) => (
+                <option key={g.id} value={g.topixGameCode || g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <button type="button" className="neu-btn pink-btn" disabled={fetchingDenoms} onClick={handleFetchDenoms}>
+              {fetchingDenoms ? '⏳ Fetching...' : 'Fetch Live Prices'}
+            </button>
+          </div>
+          <pre
+            className="mono"
+            style={{
+              background: 'var(--butter-cream-bg)',
+              padding: '0.9rem',
+              borderRadius: 10,
+              fontSize: '0.76rem',
+              maxHeight: 240,
+              overflow: 'auto',
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {denomOutput}
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+}

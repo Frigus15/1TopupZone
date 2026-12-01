@@ -1,0 +1,13 @@
+# Replace yourdomain.com with your actual domain before deploying HTTPS,
+# or use `:80` temporarily while testing via your Oracle Cloud Public IP.
+
+yourdomain.com, www.yourdomain.com {
+    encode gzip zstd
+
+    reverse_proxy 127.0.0.1:3000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

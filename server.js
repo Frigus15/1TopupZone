@@ -503,18 +503,23 @@ app.post('/webhook/topix', express.raw({ type: 'application/json' }), async (req
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-// Protect Admin Panel HTML page when ADMIN_EMAIL is configured in .env
+const CLIENT_DIST_DIR = path.join(__dirname, 'client', 'dist');
+const CLIENT_INDEX_HTML = path.join(CLIENT_DIST_DIR, 'index.html');
+const HAS_CLIENT_BUILD = () => fs.existsSync(CLIENT_INDEX_HTML);
+
+// Protect Admin Panel route when ADMIN_EMAIL is configured in .env
 app.get(['/admin.html', '/admin'], async (req, res) => {
+  const adminEntry = HAS_CLIENT_BUILD() ? CLIENT_INDEX_HTML : path.join(__dirname, 'public', 'admin.html');
   const allowed = getAllowedAdminEmails();
   if (allowed.size === 0) {
-    return res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+    return res.sendFile(adminEntry);
   }
 
   try {
     await db.ensureReady();
     const auth = await getCustomerFromRequest(req);
     if (auth && (auth.user.status || '').toLowerCase() !== 'suspended' && isAuthorizedAdminEmail(auth.user.email)) {
-      return res.sendFile(path.join(__dirname, 'public', 'admin.html'));
+      return res.sendFile(adminEntry);
     }
   } catch (e) {}
 
@@ -533,14 +538,17 @@ app.get(['/admin.html', '/admin'], async (req, res) => {
     <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:1.25rem;">
       This Admin Panel is restricted to the authorized administrator email. Sign in with the admin account on the storefront first.
     </p>
-    <a href="/index.html?login=1&next=admin" class="neu-btn pink-btn" style="display:inline-block; text-decoration:none; padding:0.75rem 1.4rem; font-weight:800;">
-      ⚡ Sign In as Admin &rarr;
+    <a href="/?login=1&next=admin" class="neu-btn pink-btn" style="display:inline-block; text-decoration:none; padding:0.75rem 1.4rem; font-weight:800;">
+      Sign In as Admin &rarr;
     </a>
   </div>
 </body>
 </html>`);
 });
 
+if (fs.existsSync(CLIENT_DIST_DIR)) {
+  app.use(express.static(CLIENT_DIST_DIR));
+}
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ==================== CUSTOMER AUTHENTICATION MIDDLEWARE ====================
@@ -1100,8 +1108,8 @@ app.get('/api/admin/users', requireAdminAuth, async (req, res) => {
 // 8B. Admin Create New Customer Account (with real login password)
 app.post('/api/admin/users', requireAdminAuth, async (req, res) => {
   try {
-    const { username, email, password, walletBalance, role, notes } = req.body;
-    const created = await db.createUser({ username, email, password, walletBalance, role, notes });
+    const { username, email, password, walletBalance, role, sellingVolume, notes } = req.body;
+    const created = await db.createUser({ username, email, password, walletBalance, role, sellingVolume, notes });
     res.json({ success: true, message: `Customer "${created.username}" created successfully`, user: created });
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });
@@ -2934,8 +2942,8 @@ function clearCustomerAuthCookie(req, res) {
 
 app.post('/api/auth/register', customerAuthLimiter, async (req, res) => {
   try {
-    const { username, email, password } = req.body;
-    const user = await db.registerCustomer({ username, email, password });
+    const { username, fullName, email, phone, password } = req.body;
+    const user = await db.registerCustomer({ username, fullName, email, phone, password });
     const token = crypto.randomBytes(32).toString('hex');
     const session = {
       token,
@@ -2967,13 +2975,14 @@ async function ensureAdminStorefrontAccount(email, password) {
   for (const candidate of candidates) {
     const taken = await db.getUserByEmailOrUsername(candidate);
     if (!taken) {
-      return db.registerCustomer({ username: candidate, email: cleanEmail, password });
+      return db.registerCustomer({ username: candidate, email: cleanEmail, password, skipPhone: true });
     }
   }
   return db.registerCustomer({
     username: `admin_${Date.now().toString().slice(-6)}`,
     email: cleanEmail,
-    password
+    password,
+    skipPhone: true
   });
 }
 
@@ -2986,6 +2995,27 @@ app.post('/api/auth/login', customerAuthLimiter, async (req, res) => {
     }
 
     let result = await db.authenticateCustomer(identifier, password);
+
+    // TEMP DEMO CREDENTIALS - REMOVE BEFORE PRODUCTION DEPLOYMENT
+    if (
+      !result.success &&
+      (identifier.toLowerCase() === 'demo@1topupzone.com' || identifier.toLowerCase() === 'demoplayer') &&
+      password === 'DemoPass123!'
+    ) {
+      const existingDemo = await db.getUserByEmailOrUsername('demo@1topupzone.com');
+      if (existingDemo) {
+        result = { success: true, user: db.sanitizeUser(existingDemo) };
+      } else {
+        const createdDemo = await db.registerCustomer({
+          username: 'demoplayer',
+          fullName: 'Demo Player',
+          email: 'demo@1topupzone.com',
+          phone: '9862145073',
+          password: 'DemoPass123!'
+        });
+        result = { success: true, user: createdDemo };
+      }
+    }
 
     // Allow the authorized ADMIN_EMAIL owner to sign in on the storefront using ADMIN_PASSWORD too
     if (!result.success && getAllowedAdminEmails().size > 0) {
@@ -3263,6 +3293,9 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
 
       return res.status(400).json({
         success: false,
+        orderId: newOrderId,
+        refunded: true,
+        refundAmount: finalAmount,
         error: `${dispatchErrorMsg} Your ${finalAmount.toFixed(2)} USDT has been automatically refunded to your wallet.`,
         walletBalance: refundedUser ? refundedUser.walletBalance : deductedUser.walletBalance
       });
@@ -3568,12 +3601,40 @@ app.get('/api/myip', async (req, res) => {
   }
 });
 
+// ==================== HEALTH CHECK (Oracle Load Balancer / Reverse Proxy / PM2) ====================
+app.get(['/healthz', '/api/health'], (req, res) => {
+  res.json({
+    ok: true,
+    status: 'healthy',
+    uptimeSeconds: Math.round(process.uptime()),
+    mongoConnected: Boolean(db.isMongoConnected),
+    timestamp: new Date().toISOString()
+  });
+});
+
+// ==================== API 404 & SPA FALLBACK (React Vite Build) ====================
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ success: false, error: 'API endpoint not found' });
+});
+
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api') || req.path.startsWith('/webhook')) {
+    return next();
+  }
+  if (HAS_CLIENT_BUILD()) {
+    return res.sendFile(CLIENT_INDEX_HTML);
+  }
+  return next();
+});
+
 // ==================== SERVER START ====================
-let DEFAULT_PORT = parseInt(process.env.PORT || '3000', 10);
+const DEFAULT_PORT = parseInt(process.env.PORT || '3000', 10);
+const DEFAULT_HOST = process.env.HOST || '0.0.0.0';
+let activeHttpServer = null;
 
 function startServer(port) {
-  const server = app.listen(port, () => {
-    console.log(`1Topupzone Gaming Platform running at http://localhost:${port}`);
+  const server = app.listen(port, DEFAULT_HOST, () => {
+    console.log(`1Topupzone Gaming Platform running at http://${DEFAULT_HOST}:${port}`);
     console.log(`Database engine initialized [MongoDB Atlas / Fallback Active]`);
     console.log(`Topix Reseller API Integration initialized [Base: ${TOPIX_CONFIG.baseUrl}, Domain: ${TOPIX_CONFIG.domain}]`);
     // Warm up keep-alive TLS socket to Topix so first customer IGN check doesn't pay cold TLS latency
@@ -3586,6 +3647,8 @@ function startServer(port) {
       .catch(err => console.warn('[AutoRateSync] Scheduler init warning:', err.message));
   });
 
+  activeHttpServer = server;
+
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
       console.log(`Port ${port} is already in use, trying port ${port + 1}...`);
@@ -3595,6 +3658,32 @@ function startServer(port) {
     }
   });
 }
+
+function shutdownGracefully(signal) {
+  console.log(`[Server] Received ${signal}. Shutting down gracefully...`);
+  if (autoRateSyncTimer) {
+    clearInterval(autoRateSyncTimer);
+    autoRateSyncTimer = null;
+  }
+  if (!activeHttpServer) {
+    process.exit(0);
+    return;
+  }
+  const forceTimer = setTimeout(() => {
+    console.error('[Server] Forced shutdown after timeout');
+    process.exit(1);
+  }, 10000);
+  if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+  activeHttpServer.close(() => {
+    clearTimeout(forceTimer);
+    console.log('[Server] HTTP server closed cleanly.');
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
+process.on('SIGINT', () => shutdownGracefully('SIGINT'));
 
 if (require.main === module) {
   startServer(DEFAULT_PORT);

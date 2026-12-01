@@ -7,7 +7,12 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build": "npm install --prefix client --include=dev && npm run build --prefix client",
+    "dev:client": "npm run dev --prefix client",
+    "pm2:start": "pm2 start ecosystem.config.cjs --env production",
+    "pm2:restart": "pm2 reload ecosystem.config.cjs --env production --update-env",
+    "pm2:logs": "pm2 logs 1topupzone"
   },
   "author": "1TopupZone",
   "license": "MIT",

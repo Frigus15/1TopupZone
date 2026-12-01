@@ -21,6 +21,66 @@ function verifySecret(plain, hash, salt) {
   }
 }
 
+function hasSequentialRun(digits, minLen = 6) {
+  if (!digits || digits.length < minLen) return false;
+  let asc = 1;
+  let desc = 1;
+  for (let i = 1; i < digits.length; i++) {
+    const prev = digits.charCodeAt(i - 1) - 48;
+    const curr = digits.charCodeAt(i) - 48;
+    asc = curr === (prev + 1) % 10 ? asc + 1 : 1;
+    desc = curr === (prev + 9) % 10 ? desc + 1 : 1;
+    if (asc >= minLen || desc >= minLen) return true;
+  }
+  return false;
+}
+
+function isFakeDigitSequence(digits) {
+  if (!digits || digits.length < 6) return true;
+  if (/^0+$/.test(digits)) return true;
+  if (/^(\d)\1+$/.test(digits)) return true;
+  if (/(\d)\1{4,}/.test(digits)) return true;
+  if (new Set(digits.split('')).size <= 2) return true;
+  if (/^(\d{2,4})\1{2,}\d{0,2}$/.test(digits)) return true;
+  if (hasSequentialRun(digits, 6)) return true;
+  const blocked = new Set([
+    '1234567890', '0123456789', '9876543210', '0987654321',
+    '1234512345', '9876598765', '1231231234', '5555555555'
+  ]);
+  if (blocked.has(digits)) return true;
+  return false;
+}
+
+function validateAndNormalizePhone(rawPhone, { required = true } = {}) {
+  const raw = String(rawPhone || '').trim();
+  if (!raw) {
+    if (required) throw new Error('Phone number is required');
+    return '';
+  }
+  const stripped = raw.replace(/[\s\-().]/g, '');
+  if (!/^\+?\d+$/.test(stripped)) {
+    throw new Error('Phone number may only contain digits');
+  }
+  const hasPlus = stripped.startsWith('+');
+  const digits = hasPlus ? stripped.slice(1) : stripped;
+  if (digits.length < 7 || digits.length > 15) {
+    throw new Error('Invalid phone number length');
+  }
+
+  const candidates = [digits];
+  if (hasPlus && digits.length >= 10) {
+    [1, 2, 3].forEach((ccLen) => {
+      const sub = digits.slice(ccLen);
+      if (sub.length >= 6) candidates.push(sub);
+    });
+  }
+  if (candidates.some((c) => isFakeDigitSequence(c))) {
+    throw new Error('Suspicious phone number detected (e.g. 111111, 222222, 123456789)');
+  }
+
+  return hasPlus ? `+${digits}` : digits;
+}
+
 // Load environment variables from .env if present
 const envPath = path.join(__dirname, '../.env');
 if (fs.existsSync(envPath)) {
@@ -47,7 +107,9 @@ const TEMP_FILE_PATH = path.join(__dirname, 'db.tmp');
 const UserSchema = new mongoose.Schema({
   id: { type: String, unique: true, index: true, required: true },
   username: { type: String, required: true },
+  fullName: { type: String, default: '' },
   email: { type: String, index: true },
+  phone: { type: String, default: '', index: true },
   passwordHash: { type: String, default: null },
   passwordSalt: { type: String, default: null },
   walletBalance: { type: Number, default: 0.00 },
@@ -402,28 +464,55 @@ class DatabaseManager {
 
   async getUserByEmailOrUsername(identifier) {
     if (!identifier) return null;
-    const clean = String(identifier).trim().toLowerCase();
+    const raw = String(identifier).trim();
+    const clean = raw.toLowerCase();
+    const phoneStripped = raw.replace(/[\s\-().]/g, '');
+    const looksLikePhone = /^\+?\d{7,15}$/.test(phoneStripped);
     if (this.isMongoConnected) {
       try {
-        const u = await User.findOne({
-          $or: [
-            { email: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-            { username: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
-          ]
-        }).lean();
+        const ors = [
+          { email: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+          { username: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+        ];
+        if (looksLikePhone) {
+          ors.push({ phone: phoneStripped });
+          if (!phoneStripped.startsWith('+')) ors.push({ phone: `+${phoneStripped}` });
+        }
+        const u = await User.findOne({ $or: ors }).lean();
         return u || null;
       } catch (e) {
         console.error('[MongoDB] getUserByEmailOrUsername error:', e.message);
       }
     }
     return (this.localData.users || []).find(
-      u => (u.email && u.email.toLowerCase() === clean) || (u.username && u.username.toLowerCase() === clean)
+      u =>
+        (u.email && u.email.toLowerCase() === clean) ||
+        (u.username && u.username.toLowerCase() === clean) ||
+        (looksLikePhone && u.phone && (u.phone === phoneStripped || u.phone === `+${phoneStripped}`))
     ) || null;
   }
 
-  async registerCustomer({ username, email, password }) {
+  async getUserByPhone(normalizedPhone) {
+    if (!normalizedPhone) return null;
+    const digitsOnly = normalizedPhone.replace(/^\+/, '');
+    if (this.isMongoConnected) {
+      try {
+        return await User.findOne({
+          $or: [{ phone: normalizedPhone }, { phone: digitsOnly }, { phone: `+${digitsOnly}` }]
+        }).lean();
+      } catch (e) {
+        console.error('[MongoDB] getUserByPhone error:', e.message);
+      }
+    }
+    return (this.localData.users || []).find(
+      u => u.phone && (u.phone === normalizedPhone || u.phone.replace(/^\+/, '') === digitsOnly)
+    ) || null;
+  }
+
+  async registerCustomer({ username, fullName, email, phone, password, skipPhone = false }) {
     this.requirePrimaryDb();
     const cleanUsername = String(username || '').trim();
+    const cleanFullName = String(fullName || '').trim() || cleanUsername;
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 32) {
       throw new Error('Username must be 3 to 32 characters');
@@ -431,6 +520,9 @@ class DatabaseManager {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       throw new Error('Please enter a valid email address');
     }
+    const cleanPhone = skipPhone
+      ? validateAndNormalizePhone(phone, { required: false })
+      : validateAndNormalizePhone(phone, { required: true });
     if (!password || String(password).length < 6) {
       throw new Error('Password must be at least 6 characters');
     }
@@ -440,13 +532,21 @@ class DatabaseManager {
     if (existingUser || existingName) {
       throw new Error('Username or email is already registered');
     }
+    if (cleanPhone) {
+      const existingPhone = await this.getUserByPhone(cleanPhone);
+      if (existingPhone) {
+        throw new Error('This phone number is already registered to another account');
+      }
+    }
 
     const { salt, hash } = hashSecret(password);
     const id = `USR-${Math.floor(100000 + Math.random() * 900000)}`;
     const userObj = {
       id,
       username: cleanUsername,
+      fullName: cleanFullName,
       email: cleanEmail,
+      phone: cleanPhone,
       passwordHash: hash,
       passwordSalt: salt,
       walletBalance: 0.00,
@@ -465,7 +565,7 @@ class DatabaseManager {
         category: 'Users',
         actor: cleanUsername,
         details: `New customer registered: ${cleanUsername} (${id})`,
-        metadata: { userId: id, email: cleanEmail }
+        metadata: { userId: id, fullName: cleanFullName, email: cleanEmail, phone: cleanPhone }
       });
       return this.sanitizeUser(created.toObject());
     }
@@ -1694,6 +1794,12 @@ class DatabaseManager {
       throw new Error('Username or email is already registered');
     }
 
+    const requestedRole = String(userData.role || 'Customer').trim() || 'Customer';
+    const initialVolume = Number(userData.sellingVolume || 0);
+    if (requestedRole.toLowerCase() === 'vip' && initialVolume < 9999) {
+      throw new Error('VIP tier requires a minimum selling volume of $9,999');
+    }
+
     const { salt, hash } = hashSecret(rawPassword);
     const id = `USR-${Math.floor(100000 + Math.random() * 900000)}`;
     const bal = Math.max(0, parseFloat(Number(userData.walletBalance || 0).toFixed(2)));
@@ -1706,7 +1812,7 @@ class DatabaseManager {
       walletBalance: bal,
       currency: userData.currency || 'USDT',
       status: userData.status || 'Active',
-      role: userData.role || 'Customer',
+      role: requestedRole,
       notes: userData.notes || '',
       createdAt: new Date(),
       updatedAt: new Date()
