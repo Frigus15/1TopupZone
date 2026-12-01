@@ -178,27 +178,6 @@ export default function AuthForm({ initialMode = 'login', onSuccess }) {
           <button type="submit" className="neu-btn pink-btn full-width" disabled={submitting}>
             {submitting ? 'Signing in...' : 'Sign In'}
           </button>
-
-          {/* TEMP DEMO CREDENTIALS - REMOVE BEFORE PRODUCTION DEPLOYMENT */}
-          <div className="temp-demo-box">
-            <div>
-              <strong>Temporary Demo Login</strong>
-              <span>
-                Email: <code>demo@1topupzone.com</code> | Pass: <code>DemoPass123!</code>
-              </span>
-            </div>
-            <button
-              type="button"
-              className="neu-btn"
-              style={{ padding: '5px 10px', fontSize: '0.76rem' }}
-              onClick={() => {
-                setLoginId('demo@1topupzone.com');
-                setLoginPass('DemoPass123!');
-              }}
-            >
-              Fill Demo
-            </button>
-          </div>
         </form>
       ) : (
         <form className="subpage-form" onSubmit={handleRegister}>

@@ -2996,27 +2996,6 @@ app.post('/api/auth/login', customerAuthLimiter, async (req, res) => {
 
     let result = await db.authenticateCustomer(identifier, password);
 
-    // TEMP DEMO CREDENTIALS - REMOVE BEFORE PRODUCTION DEPLOYMENT
-    if (
-      !result.success &&
-      (identifier.toLowerCase() === 'demo@1topupzone.com' || identifier.toLowerCase() === 'demoplayer') &&
-      password === 'DemoPass123!'
-    ) {
-      const existingDemo = await db.getUserByEmailOrUsername('demo@1topupzone.com');
-      if (existingDemo) {
-        result = { success: true, user: db.sanitizeUser(existingDemo) };
-      } else {
-        const createdDemo = await db.registerCustomer({
-          username: 'demoplayer',
-          fullName: 'Demo Player',
-          email: 'demo@1topupzone.com',
-          phone: '9862145073',
-          password: 'DemoPass123!'
-        });
-        result = { success: true, user: createdDemo };
-      }
-    }
-
     // Allow the authorized ADMIN_EMAIL owner to sign in on the storefront using ADMIN_PASSWORD too
     if (!result.success && getAllowedAdminEmails().size > 0) {
       const existing = await db.getUserByEmailOrUsername(identifier);
@@ -3583,22 +3562,6 @@ app.use((err, req, res, next) => {
     return res.status(status).json({ success: false, error: err.message || 'Internal server error' });
   }
   next(err);
-});
-
-// ==================== TEMP: OUTBOUND IP CHECK (delete after whitelisting) ====================
-app.get('/api/myip', async (req, res) => {
-  try {
-    const result = await new Promise((resolve, reject) => {
-      https.get('https://api.ipify.org?format=json', (r) => {
-        let data = '';
-        r.on('data', chunk => data += chunk);
-        r.on('end', () => resolve(data));
-      }).on('error', reject);
-    });
-    res.json({ outboundIp: JSON.parse(result).ip });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
 });
 
 // ==================== HEALTH CHECK (Oracle Load Balancer / Reverse Proxy / PM2) ====================

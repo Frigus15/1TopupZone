@@ -529,31 +529,6 @@ body.drawer-locked {
   color: #059669;
 }
 
-/* TEMP DEMO CREDENTIALS - REMOVE BEFORE PRODUCTION */
-.temp-demo-box {
-  margin-top: 0.25rem;
-  padding: 0.65rem 0.85rem;
-  border-radius: 10px;
-  border: 1px dashed rgba(217, 119, 6, 0.55);
-  background: rgba(245, 158, 11, 0.08);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.65rem;
-  flex-wrap: wrap;
-}
-
-.temp-demo-box strong {
-  display: block;
-  font-size: 0.76rem;
-  color: #b45309;
-}
-
-.temp-demo-box span {
-  font-size: 0.74rem;
-  color: var(--text-muted);
-}
-
 /* Dedicated Auth Split Page */
 .auth-page-shell {
   max-width: 980px;
