@@ -225,7 +225,9 @@ const CouponSchema = new mongoose.Schema({
 const GameSchema = new mongoose.Schema({
   id: { type: String, unique: true, index: true, required: true },
   name: { type: String, required: true },
-  category: { type: String, default: 'popular' },
+  category: { type: String, default: 'Games' },
+  isTrending: { type: Boolean, default: false, index: true },
+  apiProvider: { type: String, default: 'topix' },
   publisher: { type: String, default: 'Official Publisher' },
   type: { type: String, default: 'Player ID Top-Up' },
   badge: { type: String, default: 'Popular' },
@@ -1283,7 +1285,9 @@ class DatabaseManager {
     const newGame = {
       id: cleanId,
       name: gameData.name,
-      category: gameData.category || 'popular',
+      category: String(gameData.category || '').trim() || 'Games',
+      isTrending: Boolean(gameData.isTrending),
+      apiProvider: String(gameData.apiProvider || 'topix').trim().toLowerCase() || 'topix',
       publisher: gameData.publisher || 'Official Publisher',
       type: resolvedType,
       badge: gameData.badge || 'Popular',
@@ -2086,6 +2090,7 @@ class DatabaseManager {
         active: false,
         message: '1Topupzone is performing scheduled high-speed server upgrades. Checkout will resume shortly.'
       },
+      custom_categories: [],
       order_prefix: '1TOPUPZONE',
       default_profit_margin: 15
     };

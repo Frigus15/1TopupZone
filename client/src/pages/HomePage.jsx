@@ -42,6 +42,8 @@ export default function HomePage() {
   const navigate = useNavigate();
 
   const [games, setGames] = useState([]);
+  const [customCategories, setCustomCategories] = useState([]);
+  const [selectedCategory, setSelectedCategory] = useState('all');
   const [loadingGames, setLoadingGames] = useState(true);
   const [gamesError, setGamesError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -61,6 +63,9 @@ export default function HomePage() {
           String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { sensitivity: 'base' })
         );
         setGames(sorted);
+        setCustomCategories(
+          Array.isArray(data.categories) ? data.categories.map((c) => String(c || '').trim()).filter(Boolean) : []
+        );
       }
     } catch (err) {
       const msg = err.message || 'Error connecting to Game Server Gateway';
@@ -99,9 +104,74 @@ export default function HomePage() {
       (g) =>
         String(g.name || '').toLowerCase().includes(q) ||
         String(g.publisher || '').toLowerCase().includes(q) ||
-        String(g.category || '').toLowerCase().includes(q)
+        String(g.category || '').toLowerCase().includes(q) ||
+        (g.isTrending && 'trending'.includes(q))
     );
   }, [games, searchQuery]);
+
+  const categoryTabs = useMemo(() => {
+    const trendingCount = filteredGames.filter((g) => g.isTrending).length;
+    const customLowerSet = new Set(customCategories.map((c) => c.toLowerCase()));
+    const tabs = [{ key: 'all', label: 'All', count: filteredGames.length }];
+    if (trendingCount > 0) {
+      tabs.push({ key: 'trending', label: 'Trending', count: trendingCount, isTrendingTab: true });
+    }
+    const defaultGamesCount = filteredGames.filter(
+      (g) => !g.isTrending && (!customLowerSet.has(String(g.category || '').toLowerCase()) || g.category === 'Games')
+    ).length;
+    tabs.push({ key: 'games', label: 'Games', count: defaultGamesCount });
+
+    customCategories.forEach((cat) => {
+      const count = filteredGames.filter(
+        (g) => String(g.category || '').trim().toLowerCase() === cat.toLowerCase()
+      ).length;
+      tabs.push({ key: cat, label: cat, count });
+    });
+    return tabs;
+  }, [filteredGames, customCategories]);
+
+  const visibleSections = useMemo(() => {
+    const customLowerSet = new Set(customCategories.map((c) => c.toLowerCase()));
+    const isInCustomCat = (g) => customLowerSet.has(String(g.category || '').trim().toLowerCase());
+
+    if (selectedCategory === 'trending') {
+      const list = filteredGames.filter((g) => g.isTrending);
+      return list.length > 0 ? [{ key: 'trending', title: 'Trending', isTrendingSection: true, items: list }] : [];
+    }
+    if (selectedCategory === 'games') {
+      const list = filteredGames.filter((g) => !g.isTrending && !isInCustomCat(g));
+      return list.length > 0 ? [{ key: 'games', title: 'Games', isTrendingSection: false, items: list }] : [];
+    }
+    if (selectedCategory !== 'all') {
+      const list = filteredGames.filter(
+        (g) => String(g.category || '').trim().toLowerCase() === selectedCategory.toLowerCase()
+      );
+      return list.length > 0 ? [{ key: selectedCategory, title: selectedCategory, isTrendingSection: false, items: list }] : [];
+    }
+
+    // Default 'all' view: Trending on top -> Games by default -> Custom Admin Categories below
+    const sections = [];
+    const trendingList = filteredGames.filter((g) => g.isTrending);
+    if (trendingList.length > 0) {
+      sections.push({ key: 'trending', title: 'Trending', isTrendingSection: true, items: trendingList });
+    }
+
+    const defaultGamesList = filteredGames.filter((g) => !g.isTrending && !isInCustomCat(g));
+    if (defaultGamesList.length > 0) {
+      sections.push({ key: 'games', title: 'Games', isTrendingSection: false, items: defaultGamesList });
+    }
+
+    customCategories.forEach((cat) => {
+      const items = filteredGames.filter(
+        (g) => !g.isTrending && String(g.category || '').trim().toLowerCase() === cat.toLowerCase()
+      );
+      if (items.length > 0) {
+        sections.push({ key: cat, title: cat, isTrendingSection: false, items });
+      }
+    });
+
+    return sections;
+  }, [filteredGames, customCategories, selectedCategory]);
 
   function openGame(gameId) {
     if (!gameId) return;
@@ -351,57 +421,90 @@ export default function HomePage() {
             )}
           </div>
 
-          <div className="game-grid">
-            {gamesError ? (
-              <div style={{ gridColumn: '1 / -1' }}>
-                <AlertBanner
-                  variant="error"
-                  title="Could Not Load Games Catalog"
-                  message={gamesError}
-                  actionLabel="Retry"
-                  onAction={loadGames}
-                />
-              </div>
-            ) : loadingGames ? (
-              <div className="empty-games-state">
-                <p style={{ fontWeight: 600, color: 'var(--forest-green)' }}>Loading games catalog...</p>
-              </div>
-            ) : filteredGames.length === 0 ? (
-              <div className="empty-games-state neu-card">
-                <p style={{ fontWeight: 700, color: 'var(--forest-green)', fontSize: '1.05rem' }}>
-                  No products found
-                </p>
-                <span style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-                  Try clearing your search or check back shortly.
-                </span>
-              </div>
-            ) : (
-              filteredGames.map((game) => (
-                <div key={game.id} className="game-card" onClick={() => openGame(game.id)}>
-                  <div className="card-media">
-                    <img
-                      src={game.image || FALLBACK_IMG}
-                      alt={game.name}
-                      loading="lazy"
-                      onError={(e) => {
-                        e.currentTarget.src = FALLBACK_IMG;
-                      }}
-                    />
-                    <span className="card-instant-tag">Instant ID</span>
-                  </div>
-                  <div className="card-body">
-                    <span className="card-publisher">{game.publisher}</span>
-                    <h4 className="card-title">{game.name}</h4>
-                    <div className="card-footer">
-                      <button type="button" className="buy-pill-btn">
-                        Top-Up
-                      </button>
+          {/* Category Filter Section Bar */}
+          {!gamesError && !loadingGames && games.length > 0 && (
+            <div className="category-filter-bar" role="tablist" aria-label="Product categories">
+              {categoryTabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedCategory === tab.key}
+                  className={`cat-pill-btn ${selectedCategory === tab.key ? 'active' : ''} ${
+                    tab.isTrendingTab ? 'trending-tab' : ''
+                  }`}
+                  onClick={() => setSelectedCategory(tab.key)}
+                >
+                  <span>{tab.label}</span>
+                  <span className="cat-pill-count">{tab.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {gamesError ? (
+            <AlertBanner
+              variant="error"
+              title="Could Not Load Games Catalog"
+              message={gamesError}
+              actionLabel="Retry"
+              onAction={loadGames}
+            />
+          ) : loadingGames ? (
+            <div className="empty-games-state">
+              <p style={{ fontWeight: 600, color: 'var(--forest-green)' }}>Loading catalog...</p>
+            </div>
+          ) : visibleSections.length === 0 ? (
+            <div className="empty-games-state neu-card">
+              <p style={{ fontWeight: 700, color: 'var(--forest-green)', fontSize: '1.05rem' }}>
+                No products found
+              </p>
+              <span style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
+                Try clearing your search or switching category filters.
+              </span>
+            </div>
+          ) : (
+            <div className="catalog-sections-stack">
+              {visibleSections.map((sec) => (
+                <div key={sec.key} className="catalog-section-block">
+                  <div className="catalog-section-head">
+                    <div className="catalog-section-title-wrap">
+                      <h3>{sec.title}</h3>
+                      {sec.isTrendingSection && <span className="section-trending-badge">Trending</span>}
                     </div>
+                    <span className="catalog-section-count">{sec.items.length} products</span>
+                  </div>
+                  <div className="game-grid">
+                    {sec.items.map((game) => (
+                      <div key={game.id} className="game-card" onClick={() => openGame(game.id)}>
+                        <div className="card-media">
+                          <img
+                            src={game.image || FALLBACK_IMG}
+                            alt={game.name}
+                            loading="lazy"
+                            onError={(e) => {
+                              e.currentTarget.src = FALLBACK_IMG;
+                            }}
+                          />
+                          {game.isTrending && <span className="card-trending-tag">Trending</span>}
+                          <span className="card-instant-tag">Instant ID</span>
+                        </div>
+                        <div className="card-body">
+                          <span className="card-publisher">{game.publisher}</span>
+                          <h4 className="card-title">{game.name}</h4>
+                          <div className="card-footer">
+                            <button type="button" className="buy-pill-btn">
+                              Top-Up
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ))
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

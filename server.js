@@ -189,9 +189,19 @@ function sanitizeGameForCustomer(game) {
     });
   }
   delete obj.topixGameCode;
+  delete obj.apiProvider;
   delete obj._id;
   delete obj.__v;
   return obj;
+}
+
+function resolveStoreCategory(rawCategory, customCategories = []) {
+  const clean = String(rawCategory || '').trim();
+  if (!clean) return 'Games';
+  const match = (customCategories || []).find(
+    c => String(c || '').trim().toLowerCase() === clean.toLowerCase()
+  );
+  return match ? String(match).trim() : 'Games';
 }
 
 // Persistent HTTP/HTTPS connection pools for Topix API (eliminates cold TCP/TLS handshake per verify)
@@ -1444,8 +1454,63 @@ app.get('/api/admin/audit-logs', requireAdminAuth, async (req, res) => {
 // 1. List All Products (Admin view - includes wholesale codes & inventory)
 app.get('/api/admin/games', requireAdminAuth, async (req, res) => {
   try {
+    const [allGames, settings] = await Promise.all([db.getGames(true), db.getAllSettings()]);
+    const customCategories = Array.isArray(settings.custom_categories)
+      ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+      : [];
+    res.json({ success: true, games: allGames, categories: customCategories });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 1B. Admin Storefront Custom Categories Management
+app.post('/api/admin/categories', requireAdminAuth, async (req, res) => {
+  try {
+    const rawName = String(req.body?.name || '').trim().replace(/\s+/g, ' ');
+    if (!rawName || rawName.length < 2 || rawName.length > 32) {
+      return res.status(400).json({ success: false, error: 'Category name must be 2 to 32 characters' });
+    }
+    const lower = rawName.toLowerCase();
+    if (['all', 'trending', 'games', 'default'].includes(lower)) {
+      return res.status(400).json({ success: false, error: `"${rawName}" is a built-in storefront section.` });
+    }
+    const settings = await db.getAllSettings();
+    const existing = Array.isArray(settings.custom_categories)
+      ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+      : [];
+    if (existing.some(c => c.toLowerCase() === lower)) {
+      return res.status(400).json({ success: false, error: `Category "${rawName}" already exists.` });
+    }
+    const updatedList = [...existing, rawName];
+    await db.saveSettings({ custom_categories: updatedList });
+    db.invalidateGameCache();
+    res.json({ success: true, message: `Category "${rawName}" created!`, categories: updatedList });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/admin/categories/:name', requireAdminAuth, async (req, res) => {
+  try {
+    const targetName = decodeURIComponent(String(req.params.name || '')).trim();
+    const lower = targetName.toLowerCase();
+    const settings = await db.getAllSettings();
+    const existing = Array.isArray(settings.custom_categories)
+      ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+      : [];
+    const updatedList = existing.filter(c => c.toLowerCase() !== lower);
+    await db.saveSettings({ custom_categories: updatedList });
+
+    // Revert products tagged with deleted category back to 'Games'
     const allGames = await db.getGames(true);
-    res.json({ success: true, games: allGames });
+    for (const g of allGames) {
+      if (String(g.category || '').trim().toLowerCase() === lower) {
+        await db.updateGame(g.id, { category: 'Games' });
+      }
+    }
+    db.invalidateGameCache();
+    res.json({ success: true, message: `Category "${targetName}" removed (products reverted to Games).`, categories: updatedList });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1617,7 +1682,7 @@ async function fetchTopixGameRequirements(gameCode, forceRefresh = false) {
 app.post('/api/admin/games', requireAdminAuth, async (req, res) => {
   try {
     const {
-      name, category, publisher, type, badge, requiresZone, topixGameCode,
+      name, category, isTrending, apiProvider, publisher, type, badge, requiresZone, topixGameCode,
       image, coverArt, currencyName, packages, requiredFields, inputSchema,
       isVoucher, requiresCharname, fieldNotes
     } = req.body;
@@ -1643,7 +1708,9 @@ app.post('/api/admin/games', requireAdminAuth, async (req, res) => {
     const created = await db.addGame({
       id: cleanId,
       name: name.trim(),
-      category: category || (reqMeta?.isVoucher ? 'gift_cards' : 'popular'),
+      category: String(category || '').trim() || 'Games',
+      isTrending: Boolean(isTrending),
+      apiProvider: String(apiProvider || 'topix').trim().toLowerCase() || 'topix',
       publisher: publisher || 'Official Publisher',
       type: reqMeta ? reqMeta.flowType : (type || 'Player ID Top-Up'),
       badge: badge || 'Popular',
@@ -1738,6 +1805,9 @@ app.put('/api/admin/games/:id', requireAdminAuth, async (req, res) => {
       return res.status(404).json({ success: false, error: 'Product not found' });
     }
     const patch = { ...req.body };
+    if (patch.isTrending !== undefined) patch.isTrending = Boolean(patch.isTrending);
+    if (patch.category !== undefined) patch.category = String(patch.category || '').trim() || 'Games';
+    if (patch.apiProvider !== undefined) patch.apiProvider = String(patch.apiProvider || 'topix').trim().toLowerCase() || 'topix';
     const code = patch.topixGameCode || existing.topixGameCode || inferDefaultTopixCode(gameId, patch.name || existing.name);
     if (patch.fetchRequirements === true && code && TOPIX_CONFIG.apiKey) {
       const reqMeta = await fetchTopixGameRequirements(code, true);
@@ -3031,14 +3101,30 @@ app.get('/api/media/game/:id', async (req, res) => {
   }
 });
 
-// 1. Get Game Catalog (Dynamic from Database, 100% White-Label)
+// 1. Get Game Catalog + Admin Categories (Dynamic from Database, 100% White-Label)
 app.get('/api/games', async (req, res) => {
   const { category, search } = req.query;
-  const allGames = await db.getGames();
-  let results = allGames;
+  const [allGames, settings] = await Promise.all([db.getGames(), db.getAllSettings()]);
+  const customCategories = Array.isArray(settings.custom_categories)
+    ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+    : [];
+
+  let results = allGames.map(g => {
+    const clean = sanitizeGameForCustomer(g);
+    clean.isTrending = Boolean(g.isTrending);
+    clean.category = resolveStoreCategory(g.category, customCategories);
+    return clean;
+  });
 
   if (category && category !== 'all') {
-    results = results.filter(g => g.category === category || (category === 'player_id' && g.type && g.type.includes('Player ID')));
+    const catLower = String(category).trim().toLowerCase();
+    if (catLower === 'trending') {
+      results = results.filter(g => g.isTrending);
+    } else if (catLower === 'games') {
+      results = results.filter(g => !g.isTrending && g.category === 'Games');
+    } else {
+      results = results.filter(g => g.category.toLowerCase() === catLower);
+    }
   }
 
   if (search) {
@@ -3049,17 +3135,24 @@ app.get('/api/games', async (req, res) => {
   res.json({
     success: true,
     total: results.length,
-    games: results.map(sanitizeGameForCustomer)
+    categories: customCategories,
+    games: results
   });
 });
 
 // 2. Get Single Game Details (Dynamic from Database, 100% White-Label)
 app.get('/api/games/:id', async (req, res) => {
-  const game = await db.getGame(req.params.id);
+  const [game, settings] = await Promise.all([db.getGame(req.params.id), db.getAllSettings()]);
   if (!game) {
     return res.status(404).json({ success: false, error: 'Game not found' });
   }
-  res.json({ success: true, game: sanitizeGameForCustomer(game) });
+  const customCategories = Array.isArray(settings.custom_categories)
+    ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+    : [];
+  const clean = sanitizeGameForCustomer(game);
+  clean.isTrending = Boolean(game.isTrending);
+  clean.category = resolveStoreCategory(game.category, customCategories);
+  res.json({ success: true, game: clean });
 });
 
 // 3. User Validation API (/api/player/verify & /api/verify-id)

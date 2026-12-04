@@ -41,6 +41,8 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   const { showToast } = useToast();
 
   const [products, setProducts] = useState([]);
+  const [customCategories, setCustomCategories] = useState([]);
+  const [newCategoryName, setNewCategoryName] = useState('');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [syncingReqs, setSyncingReqs] = useState(false);
@@ -52,7 +54,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   const [prodForm, setProdForm] = useState({
     id: '',
     name: '',
-    category: 'popular',
+    category: 'Games',
+    isTrending: false,
+    apiProvider: 'topix',
     publisher: 'Official Publisher',
     type: 'Player ID Top-Up',
     topixGameCode: '',
@@ -98,12 +102,99 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     try {
       const res = await adminRequest('/api/admin/games', {}, { onUnauthorized });
       if (res.success && Array.isArray(res.games)) setProducts(sortAlpha(res.games));
+      if (res.success && Array.isArray(res.categories)) {
+        setCustomCategories(res.categories.map((c) => String(c || '').trim()).filter(Boolean));
+      }
     } catch (err) {
       if (err.message !== 'Unauthorized') showToast('Error loading products', 'error');
     } finally {
       setLoading(false);
     }
   }, [onUnauthorized, showToast]);
+
+  const resolveProductCategory = useCallback(
+    (rawCat) => {
+      const clean = String(rawCat || '').trim();
+      const hit = customCategories.find((c) => c.toLowerCase() === clean.toLowerCase());
+      return hit || 'Games';
+    },
+    [customCategories]
+  );
+
+  async function handleCreateCategory(e) {
+    e.preventDefault();
+    const clean = newCategoryName.trim();
+    if (!clean) return;
+    try {
+      const res = await adminRequest('/api/admin/categories', { method: 'POST', body: { name: clean } }, { onUnauthorized });
+      if (res.success) {
+        setCustomCategories(res.categories || []);
+        setNewCategoryName('');
+        showToast(res.message || `Category "${clean}" created!`, 'pink');
+      } else {
+        showToast(res.error || 'Could not create category', 'error');
+      }
+    } catch (err) {
+      showToast(err.message || 'Network error creating category', 'error');
+    }
+  }
+
+  async function handleDeleteCategory(catName) {
+    if (!window.confirm(`Delete custom category "${catName}"? Products inside it will revert to "Games".`)) return;
+    try {
+      const res = await adminRequest(
+        `/api/admin/categories/${encodeURIComponent(catName)}`,
+        { method: 'DELETE' },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        setCustomCategories(res.categories || []);
+        loadProducts();
+        showToast(res.message || 'Category deleted', 'pink');
+      } else {
+        showToast(res.error || 'Could not delete category', 'error');
+      }
+    } catch (err) {
+      showToast(err.message || 'Network error deleting category', 'error');
+    }
+  }
+
+  async function toggleTrending(g) {
+    const nextTrending = !Boolean(g.isTrending);
+    try {
+      const res = await adminRequest(
+        `/api/admin/games/${encodeURIComponent(g.id)}`,
+        { method: 'PUT', body: { isTrending: nextTrending } },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        setProducts((list) => list.map((item) => (item.id === g.id ? { ...item, isTrending: nextTrending } : item)));
+        showToast(nextTrending ? `"${g.name}" flagged as Trending!` : `Removed Trending from "${g.name}"`, 'pink');
+      } else {
+        showToast(res.error || 'Failed to update Trending flag', 'error');
+      }
+    } catch {
+      showToast('Network error updating Trending status', 'error');
+    }
+  }
+
+  async function changeProductCategory(g, nextCategory) {
+    try {
+      const res = await adminRequest(
+        `/api/admin/games/${encodeURIComponent(g.id)}`,
+        { method: 'PUT', body: { category: nextCategory } },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        setProducts((list) => list.map((item) => (item.id === g.id ? { ...item, category: nextCategory } : item)));
+        showToast(`"${g.name}" moved to ${nextCategory}`, 'pink');
+      } else {
+        showToast(res.error || 'Failed to update category', 'error');
+      }
+    } catch {
+      showToast('Network error updating category', 'error');
+    }
+  }
 
   useEffect(() => {
     loadProducts();
@@ -188,7 +279,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     setProdForm({
       id: '',
       name: '',
-      category: 'popular',
+      category: 'Games',
+      isTrending: false,
+      apiProvider: 'topix',
       publisher: 'Official Publisher',
       type: 'Player ID Top-Up',
       topixGameCode: '',
@@ -220,7 +313,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     setProdForm({
       id: g.id,
       name: g.name,
-      category: g.category || 'popular',
+      category: resolveProductCategory(g.category),
+      isTrending: Boolean(g.isTrending),
+      apiProvider: g.apiProvider || 'topix',
       publisher: g.publisher || '',
       type: g.type || 'Player ID Top-Up',
       topixGameCode: g.topixGameCode || '',
@@ -512,7 +607,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     setProdForm({
       id: g.code.toLowerCase().replace(/[^a-z0-9]/g, ''),
       name: g.name,
-      category: meta?.isVoucher ? 'gift_cards' : 'popular',
+      category: 'Games',
+      isTrending: false,
+      apiProvider: 'topix',
       publisher: 'Official Publisher',
       type: meta?.flowType || (meta?.requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up'),
       topixGameCode: g.code,
@@ -644,6 +741,61 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
           </div>
         </div>
 
+        {/* Storefront Category Manager Strip */}
+        <div
+          style={{
+            marginBottom: '1rem',
+            padding: '0.8rem 0.95rem',
+            borderRadius: 12,
+            background: 'rgba(20,66,52,0.04)',
+            border: '1px solid rgba(20,66,52,0.12)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: '0.8rem' }}>
+            <strong style={{ color: 'var(--forest-green)' }}>Sections:</strong>
+            <span className="status-badge" style={{ background: 'rgba(255,26,117,0.14)', color: 'var(--hot-pink)' }}>
+              Trending (Top Section)
+            </span>
+            <span className="status-badge">Games (Default)</span>
+            {customCategories.map((cat) => (
+              <span
+                key={cat}
+                className="action-btn-sm"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}
+              >
+                {cat}
+                <button
+                  type="button"
+                  title={`Delete ${cat}`}
+                  style={{ border: 0, background: 'transparent', color: '#DC2626', cursor: 'pointer', fontWeight: 800 }}
+                  onClick={() => handleDeleteCategory(cat)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <form onSubmit={handleCreateCategory} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="text"
+              className="subpage-input"
+              style={{ width: 175, padding: '0.38rem 0.65rem', fontSize: '0.8rem' }}
+              placeholder="New category (e.g. Vouchers)"
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+            />
+            <button type="submit" className="neu-btn pink-btn" style={{ padding: '0.4rem 0.85rem', fontSize: '0.78rem' }}>
+              + Add Category
+            </button>
+          </form>
+        </div>
+
         {loading ? (
           <div style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>Fetching catalog...</div>
         ) : filteredProducts.length === 0 ? (
@@ -678,13 +830,40 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                         {g.publisher || 'Official'} • <code className="mono">{g.id}</code>
                       </div>
-                      <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                         {g.topixGameCode ? (
-                          <span className="wholesale-tag">Topix: {g.topixGameCode}</span>
+                          <span className="wholesale-tag">API: {g.apiProvider || 'topix'} ({g.topixGameCode})</span>
                         ) : (
                           <span className="action-btn-sm">📦 Manual</span>
                         )}
                         <span className="action-btn-sm">{g.isVoucher ? '🎟️ Voucher' : g.requiresZone ? '🧩 ID + Zone' : '🆔 User ID'}</span>
+                      </div>
+                      <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className="action-btn-sm"
+                          style={
+                            g.isTrending
+                              ? { background: '#FF1A75', color: '#fff', borderColor: '#FF1A75', fontWeight: 700 }
+                              : { fontWeight: 600 }
+                          }
+                          onClick={() => toggleTrending(g)}
+                        >
+                          {g.isTrending ? '★ Trending' : '☆ Flag Trending'}
+                        </button>
+                        <select
+                          className="action-btn-sm"
+                          value={resolveProductCategory(g.category)}
+                          onChange={(e) => changeProductCategory(g, e.target.value)}
+                          title="Assign Storefront Category"
+                        >
+                          <option value="Games">Category: Games</option>
+                          {customCategories.map((cat) => (
+                            <option key={cat} value={cat}>
+                              Category: {cat}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
                   </div>
@@ -828,12 +1007,20 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                   <input className="subpage-input" value={prodForm.publisher} onChange={(e) => setProdForm({ ...prodForm, publisher: e.target.value })} />
                 </div>
                 <div>
-                  <label>Category</label>
+                  <label>Storefront Category</label>
                   <select className="subpage-select" value={prodForm.category} onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}>
-                    <option value="popular">Popular</option>
-                    <option value="mobile_games">Mobile Games</option>
-                    <option value="pc_games">PC Games</option>
-                    <option value="gift_cards">Gift Cards / Vouchers</option>
+                    <option value="Games">Games (Default)</option>
+                    {customCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label>Fulfillment API Provider</label>
+                  <select className="subpage-select" value={prodForm.apiProvider} onChange={(e) => setProdForm({ ...prodForm, apiProvider: e.target.value })}>
+                    <option value="topix">Topix Reseller API (Active)</option>
                   </select>
                 </div>
                 <div>
@@ -844,9 +1031,15 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                   <label>Card Image URL</label>
                   <input className="subpage-input" value={prodForm.image} onChange={(e) => setProdForm({ ...prodForm, image: e.target.value })} required />
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 22 }}>
-                  <input type="checkbox" checked={prodForm.requiresZone} onChange={(e) => setProdForm({ ...prodForm, requiresZone: e.target.checked })} />
-                  <span>Requires Zone / Server ID</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', paddingTop: 22 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
+                    <input type="checkbox" checked={Boolean(prodForm.isTrending)} onChange={(e) => setProdForm({ ...prodForm, isTrending: e.target.checked })} />
+                    <span>Flag to Trending Section</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
+                    <input type="checkbox" checked={prodForm.requiresZone} onChange={(e) => setProdForm({ ...prodForm, requiresZone: e.target.checked })} />
+                    <span>Requires Zone / Server ID</span>
+                  </label>
                 </div>
               </div>
 
