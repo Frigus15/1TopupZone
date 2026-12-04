@@ -26,6 +26,28 @@ if (fs.existsSync(envPath)) {
 }
 
 const db = require('./data/db');
+const cryptoVerifier = require('./services/cryptoVerifier');
+
+function getConfiguredCryptoNetworks(settings = {}) {
+  const addrs = settings.deposit_addresses || {};
+  const list = [];
+  const cfg = cryptoVerifier.NETWORK_CONFIGS.BEP20;
+  const rawAddr = String(addrs[cfg.settingField] || '').trim();
+  if (rawAddr) {
+    const check = cryptoVerifier.validateWalletAddress('BEP20', rawAddr);
+    if (check.valid) {
+      list.push({
+        key: cfg.key,
+        label: cfg.label,
+        chainName: cfg.chainName,
+        address: check.normalized,
+        tokenSymbol: cfg.tokenSymbol,
+        confirmationsRequired: cfg.minConfirmations
+      });
+    }
+  }
+  return list;
+}
 
 // Topix Reseller API Configuration
 const TOPIX_CONFIG = {
@@ -122,6 +144,53 @@ function sanitizeOrderForCustomer(order) {
   delete obj.userId;
   delete obj.__v;
   delete obj._id;
+  return obj;
+}
+
+function getUpstreamMediaHost() {
+  try {
+    return new URL(TOPIX_CONFIG.baseUrl).hostname.toLowerCase();
+  } catch {
+    return 'api.topix.one';
+  }
+}
+
+function isUpstreamMediaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && (host === 'api.topix.one' || host === getUpstreamMediaHost());
+  } catch {
+    return false;
+  }
+}
+
+// Customer-facing catalog sanitizer (hides upstream supplier URLs, codes & wholesale margins)
+function sanitizeGameForCustomer(game) {
+  if (!game) return game;
+  const obj = typeof game.toObject === 'function' ? game.toObject() : { ...game };
+  const safeId = encodeURIComponent(String(obj.id || '').trim());
+  if (isUpstreamMediaUrl(obj.image)) {
+    obj.image = `/api/media/game/${safeId}`;
+  }
+  if (isUpstreamMediaUrl(obj.coverArt)) {
+    obj.coverArt = `/api/media/game/${safeId}?variant=cover`;
+  }
+  if (Array.isArray(obj.packages)) {
+    obj.packages = obj.packages.map(pkg => {
+      if (!pkg) return pkg;
+      const p = { ...pkg };
+      delete p.rawPrice;
+      delete p.rawUpdatedAt;
+      delete p.basePrice;
+      delete p.profitPercent;
+      return p;
+    });
+  }
+  delete obj.topixGameCode;
+  delete obj._id;
+  delete obj.__v;
   return obj;
 }
 
@@ -350,6 +419,10 @@ function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 30, keyPrefix = 'r
 const adminLoginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'adm_login' });
 const customerAuthLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 25, keyPrefix: 'cust_auth' });
 const checkoutLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, keyPrefix: 'checkout' });
+const cryptoDepositLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: 'crypto_dep' });
+const cryptoIntentCreateLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 6, keyPrefix: 'crypto_intent' });
+const cryptoStatusLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 80, keyPrefix: 'crypto_status' });
+const lastManualBep20CheckByUser = new Map();
 
 // Ensure MongoDB connection finishes before handling API/Webhook traffic (critical for serverless cold starts)
 let lastAutoSyncDueCheckAt = 0;
@@ -1254,6 +1327,73 @@ app.post('/api/admin/deposits/:id/reject', requireAdminAuth, async (req, res) =>
       return res.status(400).json({ success: false, error: 'Deposit not found or already processed' });
     }
     res.json({ success: true, message: `Rejected deposit ${dep.id}`, deposit: dep });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+app.post('/api/admin/deposits/:id/verify', requireAdminAuth, async (req, res) => {
+  try {
+    const dep = await db.getDepositById(req.params.id);
+    if (!dep) return res.status(404).json({ success: false, error: 'Deposit record not found' });
+    if (dep.status === 'Approved' || dep.status === 'Rejected') {
+      return res.json({ success: true, message: `Deposit is already ${dep.status}`, deposit: dep });
+    }
+
+    const settings = await db.getAllSettings();
+    const netKey = dep.networkKey || cryptoVerifier.normalizeNetworkKey(dep.network);
+    const cfg = cryptoVerifier.NETWORK_CONFIGS[netKey];
+    const expectedRecipient = dep.recipientAddress || (cfg ? settings.deposit_addresses?.[cfg.settingField] : '');
+    if (!expectedRecipient) {
+      return res.status(400).json({ success: false, error: 'Recipient wallet address is not configured for this network' });
+    }
+
+    const intent = dep.intentId ? await db.getDepositIntent(dep.intentId, dep.userId) : null;
+    const verification = await cryptoVerifier.verifyCryptoDepositOnChain({
+      network: netKey,
+      txHash: dep.txHash,
+      expectedRecipient,
+      intentCreatedAtMs: intent ? new Date(intent.createdAt).getTime() : null
+    });
+
+    if (verification.verdict === 'VERIFIED_CONFIRMED') {
+      const updated = await db.approveDepositRequest(dep.id, 'On-chain verified by Admin desk', {
+        autoCredited: false,
+        verifiedMeta: {
+          amount: verification.receivedAmount,
+          confirmations: verification.confirmations,
+          verificationStatus: 'Verified',
+          verificationDetails: verification.reason,
+          blockNumber: verification.blockNumber,
+          senderAddress: verification.senderAddress
+        }
+      });
+      return res.json({
+        success: true,
+        message: `Verified on-chain (${verification.receivedAmount.toFixed(2)} USDT, ${verification.confirmations} confirmations) & credited!`,
+        deposit: updated?.deposit || dep,
+        user: updated?.user || null
+      });
+    }
+
+    if (verification.verdict === 'PENDING_CONFIRMATIONS') {
+      const updated = await db.updateDepositVerificationState(dep.id, {
+        status: 'Confirming',
+        confirmations: verification.confirmations,
+        requiredConfirmations: verification.requiredConfirmations,
+        verificationStatus: 'Confirming',
+        verificationDetails: verification.reason,
+        blockNumber: verification.blockNumber,
+        senderAddress: verification.senderAddress
+      });
+      return res.json({ success: true, message: verification.reason, deposit: updated || dep });
+    }
+
+    const updated = await db.updateDepositVerificationState(dep.id, {
+      verificationStatus: verification.verdict,
+      verificationDetails: verification.reason
+    });
+    return res.status(400).json({ success: false, error: verification.reason, deposit: updated || dep });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -2598,10 +2738,43 @@ app.get('/api/admin/settings', requireAdminAuth, async (req, res) => {
   }
 });
 
-// 2. Save Platform Settings
+// 2. Save Platform Settings (Cryptographically validates crypto deposit wallet addresses)
 app.put('/api/admin/settings', requireAdminAuth, async (req, res) => {
   try {
-    const updated = await db.saveSettings(req.body);
+    const payload = { ...(req.body || {}) };
+    if (payload.deposit_addresses && typeof payload.deposit_addresses === 'object') {
+      const validatedAddrs = {};
+      for (const [field, netKey] of [['trc20', 'TRC20'], ['bep20', 'BEP20'], ['polygon', 'POLYGON']]) {
+        const rawAddr = String(payload.deposit_addresses[field] || '').trim();
+        if (!rawAddr) {
+          validatedAddrs[field] = '';
+          continue;
+        }
+        const resCheck = cryptoVerifier.validateWalletAddress(netKey, rawAddr);
+        if (!resCheck.valid) {
+          return res.status(400).json({ success: false, error: `${netKey} Wallet: ${resCheck.error}` });
+        }
+        validatedAddrs[field] = resCheck.normalized;
+      }
+      payload.deposit_addresses = validatedAddrs;
+    }
+
+    if (payload.crypto_gateway_config && typeof payload.crypto_gateway_config === 'object') {
+      const cg = payload.crypto_gateway_config;
+      const minDep = Math.max(1, Math.min(1000, Number(cg.minDepositUSDT ?? 1)));
+      const maxAuto = Math.max(minDep, Math.min(50000, Number(cg.maxAutoCreditUSDT ?? 2500)));
+      const ttl = Math.max(5, Math.min(60, Math.round(Number(cg.intentTtlMinutes ?? 15))));
+      payload.crypto_gateway_config = {
+        enabled: Boolean(cg.enabled),
+        autoCreditVerified: cg.autoCreditVerified !== false,
+        minDepositUSDT: parseFloat(minDep.toFixed(2)),
+        maxAutoCreditUSDT: parseFloat(maxAuto.toFixed(2)),
+        intentTtlMinutes: ttl,
+        requireSenderMatch: false
+      };
+    }
+
+    const updated = await db.saveSettings(payload);
     res.json({
       success: true,
       message: 'Platform settings saved successfully to database!',
@@ -2739,7 +2912,126 @@ app.post('/api/coupons/validate', async (req, res) => {
 
 // ==================== CUSTOMER / PUBLIC REST APIS ====================
 
-// 1. Get Game Catalog (Dynamic from Database)
+// 0. First-Party Cached Game Media Proxy (Hides upstream supplier URLs in browser inspect/network)
+const gameMediaCache = new Map();
+const gameMediaInFlight = new Map();
+const MEDIA_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_MEDIA_CACHE_ENTRIES = 350;
+const FALLBACK_GAME_SVG = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="100%" height="100%" fill="#144234"/><text x="50%" y="54%" fill="#FAF4E8" font-family="sans-serif" font-size="48" font-weight="bold" text-anchor="middle">1T</text></svg>'
+);
+
+function fetchUpstreamImageBuffer(targetUrl, depth = 0) {
+  return new Promise((resolve, reject) => {
+    if (depth > 3) return reject(new Error('Too many redirects'));
+    if (!isUpstreamMediaUrl(targetUrl)) return reject(new Error('Disallowed image host'));
+    const parsed = new URL(targetUrl);
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'GET',
+        agent: parsed.protocol === 'https:' ? topixHttpsAgent : topixHttpAgent,
+        headers: { Accept: 'image/*,*/*;q=0.8' }
+      },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, targetUrl).toString();
+          return fetchUpstreamImageBuffer(nextUrl, depth + 1).then(resolve, reject);
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          return reject(new Error(`Upstream image status ${res.statusCode}`));
+        }
+        const rawType = String(res.headers['content-type'] || 'image/jpeg').split(';')[0].trim().toLowerCase();
+        if (!rawType.startsWith('image/')) {
+          res.resume();
+          return reject(new Error('Upstream response is not an image'));
+        }
+        const chunks = [];
+        let totalBytes = 0;
+        res.on('data', (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes > 5 * 1024 * 1024) {
+            req.destroy(new Error('Image too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => resolve({ buffer: Buffer.concat(chunks), contentType: rawType }));
+      }
+    );
+    req.setTimeout(10000, () => req.destroy(new Error('Media fetch timed out')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+app.get('/api/media/game/:id', async (req, res) => {
+  try {
+    const cleanId = String(req.params.id || '').trim();
+    const variant = req.query.variant === 'cover' ? 'cover' : 'image';
+    const game = await db.getGame(cleanId);
+    if (!game) {
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.send(FALLBACK_GAME_SVG);
+    }
+
+    const rawUrl = variant === 'cover' ? game.coverArt || game.image : game.image;
+    if (!rawUrl) {
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.send(FALLBACK_GAME_SVG);
+    }
+
+    if (rawUrl.startsWith('/')) {
+      return res.redirect(302, rawUrl);
+    }
+
+    if (!isUpstreamMediaUrl(rawUrl)) {
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.send(FALLBACK_GAME_SVG);
+    }
+
+    const cacheKey = `${game.id}:${variant}:${rawUrl}`;
+    const cached = gameMediaCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(cached.buffer);
+    }
+
+    let pending = gameMediaInFlight.get(cacheKey);
+    if (!pending) {
+      pending = fetchUpstreamImageBuffer(rawUrl).finally(() => {
+        gameMediaInFlight.delete(cacheKey);
+      });
+      gameMediaInFlight.set(cacheKey, pending);
+    }
+
+    const fetched = await pending;
+    if (gameMediaCache.size >= MAX_MEDIA_CACHE_ENTRIES) {
+      const oldestKey = gameMediaCache.keys().next().value;
+      if (oldestKey) gameMediaCache.delete(oldestKey);
+    }
+    gameMediaCache.set(cacheKey, { ...fetched, expiresAt: Date.now() + MEDIA_CACHE_TTL_MS });
+
+    res.setHeader('Content-Type', fetched.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(fetched.buffer);
+  } catch {
+    res.setHeader('Content-Type', 'image/svg+xml');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    return res.send(FALLBACK_GAME_SVG);
+  }
+});
+
+// 1. Get Game Catalog (Dynamic from Database, 100% White-Label)
 app.get('/api/games', async (req, res) => {
   const { category, search } = req.query;
   const allGames = await db.getGames();
@@ -2757,17 +3049,17 @@ app.get('/api/games', async (req, res) => {
   res.json({
     success: true,
     total: results.length,
-    games: results
+    games: results.map(sanitizeGameForCustomer)
   });
 });
 
-// 2. Get Single Game Details (Dynamic from Database)
+// 2. Get Single Game Details (Dynamic from Database, 100% White-Label)
 app.get('/api/games/:id', async (req, res) => {
   const game = await db.getGame(req.params.id);
   if (!game) {
     return res.status(404).json({ success: false, error: 'Game not found' });
   }
-  res.json({ success: true, game });
+  res.json({ success: true, game: sanitizeGameForCustomer(game) });
 });
 
 // 3. User Validation API (/api/player/verify & /api/verify-id)
@@ -3388,13 +3680,19 @@ app.get('/api/orders', requireCustomerAuth, async (req, res) => {
   });
 });
 
-// 7. Customer Wallet Balance, Manual Top-Up Info & Ledger API
+// 7. Customer Wallet Balance, Inbuilt Crypto Gateway Info & Ledger API
 app.get('/api/wallet', requireCustomerAuth, async (req, res) => {
-  const [user, userTransactions, settings] = await Promise.all([
+  const [user, userTransactions, settings, recentDeposits, activeIntent] = await Promise.all([
     db.getUser(req.user.id),
     db.getTransactions(req.user.id, 50),
-    db.getAllSettings()
+    db.getAllSettings(),
+    db.getDepositRequests({ userId: req.user.id, limit: 20 }),
+    db.getLatestUserActiveIntent(req.user.id)
   ]);
+
+  const networks = getConfiguredCryptoNetworks(settings);
+  const cgCfg = settings.crypto_gateway_config || {};
+  const cryptoEnabled = Boolean(cgCfg.enabled) && networks.length > 0;
 
   res.json({
     success: true,
@@ -3408,17 +3706,573 @@ app.get('/api/wallet', requireCustomerAuth, async (req, res) => {
       manualTopup: settings.manual_topup_config || {
         enabled: true,
         instructions: 'Send your Account ID & Username to the Admin via WhatsApp, Telegram, Discord, or Support Ticket to add funds manually.'
+      },
+      cryptoGateway: {
+        enabled: cryptoEnabled,
+        networkOnly: 'BEP20',
+        autoCreditVerified: cgCfg.autoCreditVerified !== false,
+        minDepositUSDT: Number(cgCfg.minDepositUSDT || 1),
+        maxAutoCreditUSDT: Number(cgCfg.maxAutoCreditUSDT || 2500),
+        intentTtlMinutes: Number(cgCfg.intentTtlMinutes || 15),
+        networks,
+        activeIntent: activeIntent
+          ? {
+              id: activeIntent.id,
+              networkKey: activeIntent.networkKey,
+              networkLabel: activeIntent.networkLabel,
+              recipientAddress: activeIntent.recipientAddress,
+              requestedAmount: activeIntent.requestedAmount,
+              exactAmount: activeIntent.exactAmount,
+              status: activeIntent.status,
+              confirmations: Number(activeIntent.confirmations || 0),
+              confirmationsRequired: Number(activeIntent.requiredConfirmations || 15),
+              matchedTxHash: activeIntent.matchedTxHash || '',
+              depositId: activeIntent.depositId || '',
+              expiresAt: activeIntent.expiresAt,
+              createdAt: activeIntent.createdAt
+            }
+          : null,
+        recentDeposits
       }
     }
   });
 });
 
-// 8. Self-Serve Crypto Deposit Endpoint Disabled (Manual Admin Balance Credit Active)
-app.post('/api/wallet/deposit-request', requireCustomerAuth, (req, res) => {
-  return res.status(403).json({
-    success: false,
-    error: 'USDT crypto payment gateway is disabled. Please contact the Admin to add balance to your wallet manually.'
+// ==================== AUTOMATIC BEP20 MICRO-DECIMAL SCANNER ENGINE ====================
+let bep20ScanInFlight = null;
+let lastBep20ScanAt = 0;
+
+async function scanBep20DepositsOnce({ force = false } = {}) {
+  if (bep20ScanInFlight) return bep20ScanInFlight;
+  const nowMs = Date.now();
+  if (!force && nowMs - lastBep20ScanAt < 2500) return { skipped: true };
+
+  bep20ScanInFlight = (async () => {
+    lastBep20ScanAt = Date.now();
+    const activeIntents = await db.getActiveBep20Intents();
+    if (!activeIntents || activeIntents.length === 0) return { scanned: 0 };
+
+    const settings = await db.getAllSettings();
+    const cgCfg = settings.crypto_gateway_config || {};
+    if (!cgCfg.enabled) return { scanned: 0 };
+
+    const autoCreditEnabled = cgCfg.autoCreditVerified !== false;
+    const maxAutoCredit = Number(cgCfg.maxAutoCreditUSDT || 2500);
+    const cfg = cryptoVerifier.NETWORK_CONFIGS.BEP20;
+
+    // Group active intents by merchant BEP20 recipient address
+    const byRecipient = new Map();
+    for (const intent of activeIntents) {
+      const addr = String(intent.recipientAddress || '').trim();
+      if (!addr) continue;
+      if (!byRecipient.has(addr)) byRecipient.set(addr, []);
+      byRecipient.get(addr).push(intent);
+    }
+
+    const existingDeposits = await db.getDepositRequests({ status: 'all', limit: 250 });
+    const claimedTxHashes = new Set((existingDeposits || []).map(d => String(d.txHash || '').toLowerCase()));
+
+    for (const [recipientAddress, intents] of byRecipient.entries()) {
+      const validStartBlocks = intents.map(i => Number(i.startBlock || 0)).filter(n => n > 0);
+      const minStartBlock = validStartBlocks.length > 0 ? Math.min(...validStartBlocks) : 0;
+
+      let scanRes;
+      try {
+        scanRes = await cryptoVerifier.scanIncomingBep20Transfers({
+          expectedRecipient: recipientAddress,
+          fromBlock: minStartBlock
+        });
+      } catch (err) {
+        console.warn('[BEP20 Scanner] RPC scan warning:', err.message);
+        continue;
+      }
+
+      const transfers = (scanRes?.transfers || []).slice().sort((a, b) => a.blockNumber - b.blockNumber);
+      if (transfers.length === 0) continue;
+
+      // 1. Progress Confirming intents already tied to a txHash (Dual-RPC quorum required before credit)
+      for (const intent of intents) {
+        if (intent.status !== 'Confirming' || !intent.matchedTxHash) continue;
+        let matched = transfers.find(t => t.txHash === String(intent.matchedTxHash).toLowerCase());
+        if (!matched) {
+          // Direct TX receipt lookup fallback so Confirming TXs never stall even after long ranges
+          const direct = await cryptoVerifier
+            .verifyCryptoDepositOnChain({
+              network: 'BEP20',
+              txHash: intent.matchedTxHash,
+              expectedRecipient: intent.recipientAddress,
+              intentCreatedAtMs: new Date(intent.createdAt).getTime()
+            })
+            .catch(() => null);
+          if (direct && direct.verdict === 'VERIFIED_CONFIRMED') {
+            matched = {
+              txHash: direct.txHash,
+              blockNumber: direct.blockNumber,
+              confirmations: direct.confirmations,
+              blockTimestampMs: direct.blockTimestamp,
+              amount4: direct.receivedAmount,
+              senderAddress: direct.senderAddress || '',
+              primaryRpcUrl: ''
+            };
+          } else if (direct && direct.verdict === 'PENDING_CONFIRMATIONS') {
+            matched = {
+              txHash: direct.txHash,
+              blockNumber: direct.blockNumber,
+              confirmations: direct.confirmations,
+              blockTimestampMs: direct.blockTimestamp,
+              amount4: direct.receivedAmount,
+              senderAddress: direct.senderAddress || '',
+              primaryRpcUrl: ''
+            };
+          }
+        }
+        if (!matched) continue;
+
+        if (matched.confirmations >= cfg.minConfirmations && Math.abs(matched.amount4 - Number(intent.exactAmount)) < 0.00005) {
+          const quorum = await cryptoVerifier.verifyBep20ReceiptQuorum({
+            txHash: matched.txHash,
+            expectedRecipient: intent.recipientAddress,
+            expectedAmount4: matched.amount4,
+            expectedBlockNumber: matched.blockNumber,
+            excludeRpcUrl: matched.primaryRpcUrl || ''
+          });
+
+          if (!quorum.consensus) {
+            if (quorum.rejected && intent.depositId) {
+              await db.rejectDepositRequest(intent.depositId, `Dual-RPC security check failed: ${quorum.reason}`);
+              await db.updateDepositIntentState(intent.id, { status: 'Expired' });
+            } else if (intent.depositId) {
+              await db.updateDepositVerificationState(intent.depositId, {
+                status: 'Confirming',
+                confirmations: Math.min(matched.confirmations, quorum.confirmations ?? matched.confirmations),
+                requiredConfirmations: cfg.minConfirmations,
+                verificationDetails: quorum.reason || 'Awaiting second independent BSC RPC verification.'
+              });
+            }
+            continue;
+          }
+
+          if (intent.depositId) {
+            if (autoCreditEnabled && matched.amount4 <= maxAutoCredit) {
+              await db.approveDepositRequest(
+                intent.depositId,
+                `Dual-RPC verified via BSC BEP20 (${quorum.confirmations} confirmations)`,
+                {
+                  autoCredited: true,
+                  verifiedMeta: {
+                    amount: matched.amount4,
+                    confirmations: quorum.confirmations,
+                    verificationStatus: 'Verified',
+                    verificationDetails: `Dual-RPC consensus verified (${quorum.confirmations} confirmations)`,
+                    blockNumber: matched.blockNumber,
+                    senderAddress: matched.senderAddress
+                  }
+                }
+              );
+              await db.updateDepositIntentState(intent.id, {
+                status: 'Completed',
+                confirmations: quorum.confirmations,
+                senderAddress: matched.senderAddress
+              });
+            } else {
+              await db.updateDepositVerificationState(intent.depositId, {
+                status: 'Pending',
+                confirmations: quorum.confirmations,
+                requiredConfirmations: cfg.minConfirmations,
+                verificationStatus: 'Verified',
+                verificationDetails: `Dual-RPC verified (${matched.amount4.toFixed(4)} USDT); awaiting Admin sign-off (above $${maxAutoCredit}).`
+              });
+              await db.updateDepositIntentState(intent.id, {
+                status: 'Submitted',
+                confirmations: quorum.confirmations,
+                senderAddress: matched.senderAddress
+              });
+            }
+          }
+        } else {
+          if (intent.depositId) {
+            await db.updateDepositVerificationState(intent.depositId, {
+              status: 'Confirming',
+              confirmations: matched.confirmations,
+              requiredConfirmations: cfg.minConfirmations,
+              verificationDetails: `Waiting for BNB Smart Chain finality (${matched.confirmations}/${cfg.minConfirmations} confirmations).`
+            });
+          }
+          await db.updateDepositIntentState(intent.id, {
+            confirmations: matched.confirmations
+          });
+        }
+      }
+
+      // 2. Match Active intents strictly: fail-closed timestamp + post-intent block + exact micro-decimal + Dual-RPC quorum
+      for (const intent of intents) {
+        if (intent.status !== 'Active') continue;
+        const intentCreatedMs = new Date(intent.createdAt).getTime();
+        const intentExpiresMs = new Date(intent.expiresAt).getTime() + 180_000;
+        const intentStartBlock = Number(intent.startBlock || 0);
+        const targetAmt = Number(intent.exactAmount);
+
+        const matchTx = transfers.find(tx => {
+          if (claimedTxHashes.has(tx.txHash)) return false;
+          if (Math.abs(tx.amount4 - targetAmt) >= 0.00005) return false;
+          if (!tx.blockTimestampMs || tx.blockTimestampMs <= 0) return false; // Fail-closed on missing timestamp
+          if (intentStartBlock > 0 && tx.blockNumber <= intentStartBlock) return false; // Strictly mined after session start
+          if (tx.blockTimestampMs < intentCreatedMs - 5_000) return false; // Max 5s clock tolerance
+          if (tx.blockTimestampMs > intentExpiresMs) return false;
+          return true;
+        });
+
+        if (!matchTx) continue;
+        claimedTxHashes.add(matchTx.txHash);
+
+        const user = await db.getUser(intent.userId);
+        let reachedFinality = matchTx.confirmations >= cfg.minConfirmations;
+        let quorumConfirmations = matchTx.confirmations;
+        let quorumNote = '';
+
+        if (reachedFinality) {
+          const quorum = await cryptoVerifier.verifyBep20ReceiptQuorum({
+            txHash: matchTx.txHash,
+            expectedRecipient: intent.recipientAddress,
+            expectedAmount4: matchTx.amount4,
+            expectedBlockNumber: matchTx.blockNumber,
+            excludeRpcUrl: matchTx.primaryRpcUrl || ''
+          });
+          if (quorum.rejected) {
+            await db.logAuditEvent({
+              action: 'DEPOSIT_SECURITY_REJECTED',
+              category: 'Security',
+              actor: user?.username || intent.userId,
+              details: `Dual-RPC rejected suspicious BEP20 transfer (${matchTx.txHash}): ${quorum.reason}`,
+              metadata: { intentId: intent.id, txHash: matchTx.txHash }
+            });
+            continue;
+          }
+          if (!quorum.consensus) {
+            reachedFinality = false;
+            quorumConfirmations = quorum.confirmations ?? matchTx.confirmations;
+            quorumNote = quorum.reason || 'Awaiting second independent BSC RPC confirmation.';
+          } else {
+            quorumConfirmations = quorum.confirmations;
+            quorumNote = `Dual-RPC consensus verified on BNB Smart Chain (${quorumConfirmations} confirmations)`;
+          }
+        }
+
+        const shouldAutoCredit = reachedFinality && autoCreditEnabled && matchTx.amount4 <= maxAutoCredit;
+
+        try {
+          const depRes = await db.createDepositRequest({
+            userId: intent.userId,
+            username: user?.username || '',
+            intentId: intent.id,
+            amount: matchTx.amount4,
+            expectedAmount: targetAmt,
+            network: cfg.label,
+            networkKey: cfg.key,
+            recipientAddress: intent.recipientAddress,
+            txHash: matchTx.txHash,
+            senderAddress: matchTx.senderAddress || '',
+            explorerUrl: matchTx.explorerUrl,
+            confirmations: quorumConfirmations,
+            requiredConfirmations: cfg.minConfirmations,
+            blockNumber: matchTx.blockNumber,
+            blockTimestamp: matchTx.blockTimestampMs || null,
+            verificationStatus: reachedFinality ? 'Verified' : 'Confirming',
+            verificationDetails: reachedFinality
+              ? quorumNote
+              : quorumNote || `Payment detected on BNB Smart Chain (${quorumConfirmations}/${cfg.minConfirmations} confirmations)`,
+            initialStatus: shouldAutoCredit ? 'Approved' : reachedFinality ? 'Pending' : 'Confirming',
+            autoCredit: shouldAutoCredit,
+            adminNote: shouldAutoCredit
+              ? `Dual-RPC auto-credited after ${quorumConfirmations} BEP20 confirmations`
+              : reachedFinality
+              ? `Dual-RPC verified (${matchTx.amount4.toFixed(4)} USDT); exceeds $${maxAutoCredit} auto-credit limit`
+              : ''
+          });
+
+          await db.updateDepositIntentState(intent.id, {
+            status: shouldAutoCredit ? 'Completed' : reachedFinality ? 'Submitted' : 'Confirming',
+            matchedTxHash: matchTx.txHash,
+            confirmations: quorumConfirmations,
+            requiredConfirmations: cfg.minConfirmations,
+            depositId: depRes?.deposit?.id || '',
+            senderAddress: matchTx.senderAddress || ''
+          });
+        } catch (dupErr) {
+          // Unique txHash race lock prevented any duplicate claim
+          console.warn('[BEP20 Scanner] Duplicate claim skipped safely:', dupErr.message);
+        }
+      }
+    }
+
+    return { scanned: activeIntents.length };
+  })().finally(() => {
+    bep20ScanInFlight = null;
   });
+
+  return bep20ScanInFlight;
+}
+
+// 8A. Start 15-Minute BEP20 Deposit Session With Unique Micro-Decimal Amount (Strict Block Anchor & Rate Limit)
+app.post('/api/wallet/deposit-intent', requireCustomerAuth, cryptoIntentCreateLimiter, async (req, res) => {
+  try {
+    const { amount } = req.body || {};
+    const settings = await db.getAllSettings();
+    const cgCfg = settings.crypto_gateway_config || {};
+    const networks = getConfiguredCryptoNetworks(settings);
+
+    if (!cgCfg.enabled || networks.length === 0) {
+      return res.status(403).json({
+        success: false,
+        error: 'USDT (BEP20) crypto payment gateway is currently disabled by Administrator.'
+      });
+    }
+
+    const chosenNet = networks[0]; // Strictly BEP20
+    const minDep = Number(cgCfg.minDepositUSDT || 1);
+    const numAmt = parseFloat(Number(amount).toFixed(2));
+    if (isNaN(numAmt) || numAmt < minDep || numAmt > 50000) {
+      return res.status(400).json({
+        success: false,
+        error: `Deposit amount must be between ${minDep} and 50,000 USDT.`
+      });
+    }
+
+    let currentBlock = 0;
+    try {
+      currentBlock = await cryptoVerifier.getLatestBep20BlockNumber();
+    } catch {
+      currentBlock = 0;
+    }
+    if (!currentBlock || currentBlock <= 0) {
+      return res.status(503).json({
+        success: false,
+        error: 'BNB Smart Chain RPC node is temporarily unreachable. Please try again in a few seconds.'
+      });
+    }
+
+    const intent = await db.createDepositIntent({
+      userId: req.user.id,
+      networkKey: chosenNet.key,
+      networkLabel: chosenNet.label,
+      recipientAddress: chosenNet.address,
+      requestedAmount: numAmt,
+      startBlock: currentBlock,
+      senderAddress: '',
+      ttlMinutes: 15
+    });
+
+    res.json({
+      success: true,
+      intent: {
+        id: intent.id,
+        networkKey: intent.networkKey,
+        networkLabel: intent.networkLabel,
+        recipientAddress: intent.recipientAddress,
+        requestedAmount: intent.requestedAmount,
+        exactAmount: intent.exactAmount,
+        confirmations: 0,
+        confirmationsRequired: chosenNet.confirmationsRequired,
+        status: intent.status,
+        expiresAt: intent.expiresAt,
+        createdAt: intent.createdAt
+      }
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message || 'Could not start deposit session' });
+  }
+});
+
+// 8A-2. Live Auto-Scan Status Endpoint Polled by Customer Wallet Screen (Cooldown Protected)
+app.get('/api/wallet/deposit-intent/:id/status', requireCustomerAuth, cryptoStatusLimiter, async (req, res) => {
+  try {
+    const initialIntent = await db.getDepositIntent(req.params.id, req.user.id);
+    if (!initialIntent) {
+      return res.status(404).json({ success: false, error: 'Deposit session not found.' });
+    }
+
+    if (initialIntent.status === 'Active' || initialIntent.status === 'Confirming') {
+      let allowForce = false;
+      if (req.query.force === '1') {
+        const lastManual = lastManualBep20CheckByUser.get(req.user.id) || 0;
+        if (Date.now() - lastManual >= 10_000) {
+          allowForce = true;
+          lastManualBep20CheckByUser.set(req.user.id, Date.now());
+        }
+      }
+      await scanBep20DepositsOnce({ force: allowForce }).catch(() => {});
+    }
+
+    const latestIntent = await db.getDepositIntent(req.params.id, req.user.id);
+    const user = await db.getUser(req.user.id);
+
+    res.json({
+      success: true,
+      intent: {
+        id: latestIntent.id,
+        networkKey: latestIntent.networkKey,
+        networkLabel: latestIntent.networkLabel,
+        recipientAddress: latestIntent.recipientAddress,
+        requestedAmount: latestIntent.requestedAmount,
+        exactAmount: latestIntent.exactAmount,
+        status: latestIntent.status,
+        confirmations: Number(latestIntent.confirmations || 0),
+        confirmationsRequired: Number(latestIntent.requiredConfirmations || 15),
+        matchedTxHash: latestIntent.matchedTxHash || '',
+        depositId: latestIntent.depositId || '',
+        expiresAt: latestIntent.expiresAt,
+        createdAt: latestIntent.createdAt
+      },
+      newBalance: user?.walletBalance
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/wallet/deposit-intent/:id/cancel', requireCustomerAuth, async (req, res) => {
+  try {
+    const intent = await db.getDepositIntent(req.params.id, req.user.id);
+    if (!intent) return res.status(404).json({ success: false, error: 'Deposit session not found.' });
+    if (intent.status === 'Active') {
+      await db.updateDepositIntentState(intent.id, { status: 'Expired' });
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 8B. Legacy Direct TxHash Submission Permanently Disabled (Prevents Cross-Account Payment Hijacking)
+app.post('/api/wallet/deposit-request', requireCustomerAuth, cryptoDepositLimiter, (req, res) => {
+  return res.status(410).json({
+    success: false,
+    error: 'Direct TxHash submission is disabled for security. Start a BEP20 payment session and your exact transfer will be credited automatically.'
+  });
+});
+
+// 8C. Poll Confirmations & Dual-RPC Quorum Auto-Credit Once Finality Reached
+app.post('/api/wallet/deposits/:id/check', requireCustomerAuth, cryptoDepositLimiter, async (req, res) => {
+  try {
+    const dep = await db.getDepositById(req.params.id);
+    if (!dep || dep.userId !== req.user.id || !dep.intentId) {
+      return res.status(404).json({ success: false, error: 'Deposit record not found' });
+    }
+    if (dep.status === 'Approved') {
+      const user = await db.getUser(req.user.id);
+      return res.json({ success: true, status: 'Approved', newBalance: user?.walletBalance, deposit: dep });
+    }
+    if (dep.status === 'Rejected') {
+      return res.status(400).json({ success: false, error: dep.adminNote || 'Deposit was rejected' });
+    }
+
+    const settings = await db.getAllSettings();
+    const cgCfg = settings.crypto_gateway_config || {};
+    const netKey = 'BEP20';
+    const cfg = cryptoVerifier.NETWORK_CONFIGS.BEP20;
+    const expectedRecipient = dep.recipientAddress || settings.deposit_addresses?.bep20 || '';
+    const intent = await db.getDepositIntent(dep.intentId, req.user.id);
+    if (!intent) {
+      return res.status(400).json({ success: false, error: 'Linked deposit session not found.' });
+    }
+
+    const verification = await cryptoVerifier.verifyCryptoDepositOnChain({
+      network: netKey,
+      txHash: dep.txHash,
+      expectedRecipient,
+      intentCreatedAtMs: new Date(intent.createdAt).getTime()
+    });
+
+    if (verification.verdict === 'VERIFIED_CONFIRMED') {
+      const receivedAmt = Number(verification.receivedAmount || 0);
+      if (Math.abs(receivedAmt - Number(intent.exactAmount)) >= 0.00005) {
+        return res.status(400).json({ success: false, error: 'On-chain amount does not match deposit session amount.' });
+      }
+      const quorum = await cryptoVerifier.verifyBep20ReceiptQuorum({
+        txHash: dep.txHash,
+        expectedRecipient,
+        expectedAmount4: receivedAmt,
+        expectedBlockNumber: verification.blockNumber
+      });
+      if (quorum.rejected) {
+        return res.status(400).json({ success: false, error: quorum.reason });
+      }
+      if (!quorum.consensus) {
+        const updated = await db.updateDepositVerificationState(dep.id, {
+          status: 'Confirming',
+          confirmations: quorum.confirmations ?? verification.confirmations,
+          requiredConfirmations: cfg.minConfirmations,
+          verificationStatus: 'Confirming',
+          verificationDetails: quorum.reason
+        });
+        return res.json({ success: true, status: 'Confirming', message: quorum.reason, deposit: updated || dep });
+      }
+
+      const maxAuto = Number(cgCfg.maxAutoCreditUSDT || 2500);
+      if (cgCfg.autoCreditVerified !== false && receivedAmt <= maxAuto) {
+        const approved = await db.approveDepositRequest(
+          dep.id,
+          `Dual-RPC auto-credited after ${quorum.confirmations} BEP20 confirmations`,
+          {
+            autoCredited: true,
+            verifiedMeta: {
+              amount: receivedAmt,
+              confirmations: quorum.confirmations,
+              verificationStatus: 'Verified',
+              verificationDetails: `Dual-RPC consensus verified (${quorum.confirmations} confirmations)`,
+              blockNumber: verification.blockNumber,
+              senderAddress: verification.senderAddress
+            }
+          }
+        );
+        await db.updateDepositIntentState(intent.id, {
+          status: 'Completed',
+          confirmations: quorum.confirmations
+        });
+        return res.json({
+          success: true,
+          status: 'Approved',
+          autoCredited: true,
+          newBalance: approved?.user?.walletBalance,
+          message: `Confirmed on-chain! +${receivedAmt.toFixed(4)} USDT credited to your wallet.`,
+          deposit: approved?.deposit || dep
+        });
+      }
+      const updated = await db.updateDepositVerificationState(dep.id, {
+        status: 'Pending',
+        confirmations: quorum.confirmations,
+        requiredConfirmations: cfg.minConfirmations,
+        verificationStatus: 'Verified',
+        verificationDetails: `Dual-RPC verified (${receivedAmt.toFixed(4)} USDT); awaiting Admin sign-off (above $${maxAuto} threshold).`
+      });
+      return res.json({
+        success: true,
+        status: 'Pending',
+        message: 'Verified on-chain; awaiting Admin sign-off for high-value deposit.',
+        deposit: updated || dep
+      });
+    }
+
+    if (verification.verdict === 'PENDING_CONFIRMATIONS') {
+      const updated = await db.updateDepositVerificationState(dep.id, {
+        status: 'Confirming',
+        confirmations: verification.confirmations,
+        requiredConfirmations: cfg.minConfirmations,
+        verificationStatus: 'Confirming',
+        verificationDetails: verification.reason
+      });
+      return res.json({
+        success: true,
+        status: 'Confirming',
+        message: verification.reason,
+        deposit: updated || dep
+      });
+    }
+
+    return res.status(400).json({ success: false, error: verification.reason });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 // Legacy direct instant wallet topup endpoint disabled for production security
@@ -3594,6 +4448,7 @@ app.get('*', (req, res, next) => {
 const DEFAULT_PORT = parseInt(process.env.PORT || '3000', 10);
 const DEFAULT_HOST = process.env.HOST || '0.0.0.0';
 let activeHttpServer = null;
+let bep20ScannerTimer = null;
 
 function startServer(port) {
   const server = app.listen(port, DEFAULT_HOST, () => {
@@ -3604,9 +4459,16 @@ function startServer(port) {
     if (TOPIX_CONFIG.apiKey) {
       topix.getBalance().catch(() => {});
     }
-    // Start hourly auto-rate update scheduler if enabled in Admin Price Sync settings
+    // Start hourly auto-rate update scheduler & background BEP20 deposit auto-scanner
     db.ensureReady()
-      .then(() => rescheduleAutoRateSync())
+      .then(() => {
+        rescheduleAutoRateSync();
+        if (bep20ScannerTimer) clearInterval(bep20ScannerTimer);
+        bep20ScannerTimer = setInterval(() => {
+          scanBep20DepositsOnce().catch(() => {});
+        }, 8000);
+        if (typeof bep20ScannerTimer.unref === 'function') bep20ScannerTimer.unref();
+      })
       .catch(err => console.warn('[AutoRateSync] Scheduler init warning:', err.message));
   });
 
@@ -3627,6 +4489,10 @@ function shutdownGracefully(signal) {
   if (autoRateSyncTimer) {
     clearInterval(autoRateSyncTimer);
     autoRateSyncTimer = null;
+  }
+  if (bep20ScannerTimer) {
+    clearInterval(bep20ScannerTimer);
+    bep20ScannerTimer = null;
   }
   if (!activeHttpServer) {
     process.exit(0);

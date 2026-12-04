@@ -258,12 +258,49 @@ const DepositSchema = new mongoose.Schema({
   id: { type: String, unique: true, index: true, required: true },
   userId: { type: String, required: true, index: true },
   username: { type: String, default: '' },
+  intentId: { type: String, default: '', index: true },
   amount: { type: Number, required: true },
+  expectedAmount: { type: Number, default: 0 },
   network: { type: String, required: true },
+  networkKey: { type: String, default: '' },
+  recipientAddress: { type: String, default: '' },
   txHash: { type: String, unique: true, index: true, required: true },
   senderAddress: { type: String, default: '' },
-  status: { type: String, enum: ['Pending', 'Approved', 'Rejected'], default: 'Pending', index: true },
+  explorerUrl: { type: String, default: '' },
+  confirmations: { type: Number, default: 0 },
+  requiredConfirmations: { type: Number, default: 19 },
+  blockNumber: { type: Number, default: null },
+  blockTimestamp: { type: Date, default: null },
+  verificationStatus: { type: String, default: 'Pending' },
+  verificationDetails: { type: String, default: '' },
+  autoCredited: { type: Boolean, default: false },
+  status: { type: String, enum: ['Pending', 'Confirming', 'Approved', 'Rejected'], default: 'Pending', index: true },
   adminNote: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+const DepositIntentSchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  userId: { type: String, required: true, index: true },
+  networkKey: { type: String, required: true },
+  networkLabel: { type: String, required: true },
+  recipientAddress: { type: String, required: true },
+  requestedAmount: { type: Number, required: true },
+  exactAmount: { type: Number, required: true, index: true },
+  startBlock: { type: Number, default: 0 },
+  matchedTxHash: { type: String, default: '' },
+  confirmations: { type: Number, default: 0 },
+  requiredConfirmations: { type: Number, default: 30 },
+  depositId: { type: String, default: '' },
+  senderAddress: { type: String, default: '' },
+  status: {
+    type: String,
+    enum: ['Active', 'Confirming', 'Completed', 'Submitted', 'Expired'],
+    default: 'Active',
+    index: true
+  },
+  expiresAt: { type: Date, required: true },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });
@@ -282,7 +319,7 @@ const TicketSchema = new mongoose.Schema({
   updatedAt: { type: Date, default: Date.now }
 });
 
-let User, Order, Transaction, AdminSession, UserSession, DepositRequest, SupportTicket, TopixLog, AuditLog, Game, Setting, Coupon;
+let User, Order, Transaction, AdminSession, UserSession, DepositRequest, DepositIntent, SupportTicket, TopixLog, AuditLog, Game, Setting, Coupon;
 try {
   User = mongoose.model('User', UserSchema);
   Order = mongoose.model('Order', OrderSchema);
@@ -290,6 +327,7 @@ try {
   AdminSession = mongoose.model('AdminSession', AdminSessionSchema);
   UserSession = mongoose.model('UserSession', UserSessionSchema);
   DepositRequest = mongoose.model('DepositRequest', DepositSchema);
+  DepositIntent = mongoose.model('DepositIntent', DepositIntentSchema);
   SupportTicket = mongoose.model('SupportTicket', TicketSchema);
   TopixLog = mongoose.model('TopixLog', TopixLogSchema);
   AuditLog = mongoose.model('AuditLog', AuditLogSchema);
@@ -303,6 +341,7 @@ try {
   AdminSession = mongoose.model('AdminSession');
   UserSession = mongoose.model('UserSession');
   DepositRequest = mongoose.model('DepositRequest');
+  DepositIntent = mongoose.model('DepositIntent');
   SupportTicket = mongoose.model('SupportTicket');
   TopixLog = mongoose.model('TopixLog');
   AuditLog = mongoose.model('AuditLog');
@@ -321,6 +360,7 @@ const INITIAL_FALLBACK_DATA = {
   admin_sessions: [],
   user_sessions: [],
   deposit_requests: [],
+  deposit_intents: [],
   support_tickets: [],
   coupons: [],
   audit_logs: [],
@@ -742,7 +782,7 @@ class DatabaseManager {
 
   async atomicDeductBalance(userId, amount) {
     this.requirePrimaryDb();
-    const amt = parseFloat(Number(amount).toFixed(2));
+    const amt = parseFloat(Number(amount).toFixed(4));
     if (isNaN(amt) || amt <= 0) return null;
 
     if (this.isMongoConnected) {
@@ -752,8 +792,8 @@ class DatabaseManager {
         { returnDocument: 'after' }
       ).lean();
       if (!updated) return null;
-      // Fix floating-point precision cleanly
-      const rounded = parseFloat(Number(updated.walletBalance).toFixed(2));
+      // Fix floating-point precision cleanly (preserve up to 4 decimals for crypto micro-tags)
+      const rounded = parseFloat(Number(updated.walletBalance).toFixed(4));
       if (rounded !== updated.walletBalance) {
         await User.updateOne({ id: userId }, { $set: { walletBalance: rounded } });
         updated.walletBalance = rounded;
@@ -765,14 +805,14 @@ class DatabaseManager {
     if (!u || (u.status || '').toLowerCase() === 'suspended' || Number(u.walletBalance) < amt) {
       return null;
     }
-    u.walletBalance = parseFloat((Number(u.walletBalance) - amt).toFixed(2));
+    u.walletBalance = parseFloat((Number(u.walletBalance) - amt).toFixed(4));
     this.saveLocalFallback(this.localData);
     return this.sanitizeUser(u);
   }
 
   async atomicCreditBalance(userId, amount) {
     this.requirePrimaryDb();
-    const amt = parseFloat(Number(amount).toFixed(2));
+    const amt = parseFloat(Number(amount).toFixed(4));
     if (isNaN(amt) || amt <= 0) return null;
 
     if (this.isMongoConnected) {
@@ -782,7 +822,7 @@ class DatabaseManager {
         { returnDocument: 'after' }
       ).lean();
       if (!updated) return null;
-      const rounded = parseFloat(Number(updated.walletBalance).toFixed(2));
+      const rounded = parseFloat(Number(updated.walletBalance).toFixed(4));
       if (rounded !== updated.walletBalance) {
         await User.updateOne({ id: userId }, { $set: { walletBalance: rounded } });
         updated.walletBalance = rounded;
@@ -792,7 +832,7 @@ class DatabaseManager {
 
     const u = (this.localData.users || []).find(user => user.id === userId);
     if (!u) return null;
-    u.walletBalance = parseFloat((Number(u.walletBalance) + amt).toFixed(2));
+    u.walletBalance = parseFloat((Number(u.walletBalance) + amt).toFixed(4));
     this.saveLocalFallback(this.localData);
     return this.sanitizeUser(u);
   }
@@ -2034,6 +2074,14 @@ class DatabaseManager {
         bep20: '',
         polygon: ''
       },
+      crypto_gateway_config: {
+        enabled: false,
+        autoCreditVerified: true,
+        minDepositUSDT: 1,
+        maxAutoCreditUSDT: 2500,
+        intentTtlMinutes: 15,
+        requireSenderMatch: false
+      },
       maintenance_mode: {
         active: false,
         message: '1Topupzone is performing scheduled high-speed server upgrades. Checkout will resume shortly.'
@@ -2443,67 +2491,456 @@ class DatabaseManager {
     }
   }
 
-  // ==================== USDT DEPOSIT VERIFICATION QUEUE ====================
-  async createDepositRequest({ userId, username, amount, network, txHash, senderAddress }) {
-    const cleanTx = String(txHash || '').trim();
-    const numAmt = parseFloat(Number(amount).toFixed(2));
+  // ==================== USDT CRYPTO GATEWAY & VERIFICATION QUEUE ====================
+  async runWithMongoTransaction(workFn) {
+    const session = await mongoose.startSession();
+    try {
+      let result = null;
+      await session.withTransaction(async () => {
+        result = await workFn(session);
+      });
+      return result;
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Transaction numbers are only allowed on a replica set') || err?.code === 20) {
+        return await workFn(null);
+      }
+      throw err;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  async allocateUniqueMicroAmount(requestedAmount, recipientAddress) {
+    const base = parseFloat(Number(requestedAmount).toFixed(2));
+    const cutoffPaidOrOpen = new Date(Date.now() - 45 * 60 * 1000);
+    const cutoffExpired = new Date(Date.now() - 20 * 60 * 1000);
+    let taken = new Set();
+
+    if (this.isMongoConnected) {
+      const recent = await DepositIntent.find({
+        recipientAddress,
+        $or: [
+          { status: { $in: ['Active', 'Confirming', 'Completed', 'Submitted'] }, createdAt: { $gte: cutoffPaidOrOpen } },
+          { status: 'Expired', createdAt: { $gte: cutoffExpired } }
+        ]
+      })
+        .select('exactAmount')
+        .lean();
+      taken = new Set(recent.filter(r => r.exactAmount != null).map(r => Number(r.exactAmount).toFixed(4)));
+    } else {
+      const list = this.localData.deposit_intents || [];
+      taken = new Set(
+        list
+          .filter(
+            i =>
+              i.recipientAddress === recipientAddress &&
+              i.exactAmount != null &&
+              new Date(i.createdAt).getTime() >=
+                (i.status === 'Expired' ? cutoffExpired.getTime() : cutoffPaidOrOpen.getTime())
+          )
+          .map(i => Number(i.exactAmount).toFixed(4))
+      );
+    }
+
+    if (taken.size >= 850) {
+      throw new Error('Too many concurrent deposit sessions right now. Please try again in a few minutes.');
+    }
+
+    for (let attempt = 0; attempt < 60; attempt++) {
+      // Unique small 4-decimal micro-tag (+0.0001 to +0.0999) so exact on-chain matching stays 1-to-1
+      const offsetUnits = crypto.randomInt(1, 1000);
+      const candidate = parseFloat((base + offsetUnits / 10000).toFixed(4));
+      if (!taken.has(candidate.toFixed(4))) {
+        return candidate;
+      }
+    }
+    throw new Error('Could not allocate a unique decimal amount right now. Please try another amount.');
+  }
+
+  async createDepositIntent({
+    userId,
+    networkKey = 'BEP20',
+    networkLabel = 'USDT (BEP20)',
+    recipientAddress,
+    requestedAmount,
+    startBlock = 0,
+    senderAddress = '',
+    ttlMinutes = 15
+  }) {
+    this.requirePrimaryDb();
+    if (!userId) throw new Error('User authentication required');
+    const cleanNetKey = String(networkKey || 'BEP20').trim().toUpperCase();
+    const cleanAddr = String(recipientAddress || '').trim();
+    const numAmt = parseFloat(Number(requestedAmount).toFixed(2));
+    if (!cleanNetKey || !cleanAddr) throw new Error('BEP20 receiving wallet address is not configured');
+    if (isNaN(numAmt) || numAmt < 1 || numAmt > 50000) {
+      throw new Error('Requested deposit amount must be between 1 and 50,000 USDT');
+    }
+    if (!Number(startBlock) || Number(startBlock) <= 0) {
+      throw new Error('Unable to sync latest BNB Smart Chain block height. Please try again.');
+    }
+
+    const exactAmount = await this.allocateUniqueMicroAmount(numAmt, cleanAddr);
+    const now = Date.now();
+    const ttl = Math.max(5, Math.min(60, Number(ttlMinutes) || 15));
+    const intentObj = {
+      id: `DEPINT-${now.toString().slice(-6)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      userId,
+      networkKey: cleanNetKey,
+      networkLabel: String(networkLabel || `USDT (${cleanNetKey})`),
+      recipientAddress: cleanAddr,
+      requestedAmount: numAmt,
+      exactAmount,
+      startBlock: Number(startBlock),
+      matchedTxHash: '',
+      confirmations: 0,
+      requiredConfirmations: 30,
+      depositId: '',
+      senderAddress: String(senderAddress || '').trim(),
+      status: 'Active',
+      expiresAt: new Date(now + ttl * 60 * 1000),
+      createdAt: new Date(now),
+      updatedAt: new Date(now)
+    };
+
+    // Expire any previous unpaid Active sessions for this user so concurrent requests never clash
+    if (this.isMongoConnected) {
+      await DepositIntent.updateMany(
+        { userId, status: 'Active' },
+        { $set: { status: 'Expired', updatedAt: new Date() } }
+      );
+      const created = await DepositIntent.create(intentObj);
+      return created.toObject();
+    }
+
+    if (!this.localData.deposit_intents) this.localData.deposit_intents = [];
+    for (const prev of this.localData.deposit_intents) {
+      if (prev.userId === userId && prev.status === 'Active') {
+        prev.status = 'Expired';
+        prev.updatedAt = new Date().toISOString();
+      }
+    }
+    this.localData.deposit_intents.unshift({
+      ...intentObj,
+      expiresAt: intentObj.expiresAt.toISOString(),
+      createdAt: intentObj.createdAt.toISOString(),
+      updatedAt: intentObj.updatedAt.toISOString()
+    });
+    if (this.localData.deposit_intents.length > 300) this.localData.deposit_intents.pop();
+    this.saveLocalFallback(this.localData);
+    return intentObj;
+  }
+
+  async getActiveBep20Intents() {
+    // Allow 10-min grace past expiry only for Confirming TXs still gathering block confirmations,
+    // and mark stale un-paid Active intents as Expired
+    const now = new Date();
+    const staleCutoff = new Date(Date.now() - 25 * 60 * 1000);
+    if (this.isMongoConnected) {
+      await DepositIntent.updateMany(
+        { status: 'Active', expiresAt: { $lt: now } },
+        { $set: { status: 'Expired', updatedAt: now } }
+      );
+      return await DepositIntent.find({
+        networkKey: 'BEP20',
+        status: { $in: ['Active', 'Confirming'] },
+        exactAmount: { $gt: 0 },
+        createdAt: { $gte: staleCutoff }
+      })
+        .sort({ createdAt: 1 })
+        .lean();
+    }
+
+    const list = this.localData.deposit_intents || [];
+    let dirty = false;
+    for (const i of list) {
+      if (i.status === 'Active' && new Date(i.expiresAt).getTime() < now.getTime()) {
+        i.status = 'Expired';
+        i.updatedAt = now.toISOString();
+        dirty = true;
+      }
+    }
+    if (dirty) this.saveLocalFallback(this.localData);
+    return list.filter(
+      i =>
+        i.networkKey === 'BEP20' &&
+        ['Active', 'Confirming'].includes(i.status) &&
+        Number(i.exactAmount || 0) > 0 &&
+        new Date(i.createdAt).getTime() >= staleCutoff.getTime()
+    );
+  }
+
+  async getLatestUserActiveIntent(userId) {
+    if (!userId) return null;
+    const now = new Date();
+    if (this.isMongoConnected) {
+      await DepositIntent.updateMany(
+        { userId, status: 'Active', expiresAt: { $lt: now } },
+        { $set: { status: 'Expired', updatedAt: now } }
+      );
+      return await DepositIntent.findOne({
+        userId,
+        networkKey: 'BEP20',
+        status: { $in: ['Active', 'Confirming'] },
+        exactAmount: { $gt: 0 }
+      })
+        .sort({ createdAt: -1 })
+        .lean();
+    }
+    const found = (this.localData.deposit_intents || []).find(
+      i =>
+        i.userId === userId &&
+        i.networkKey === 'BEP20' &&
+        Number(i.exactAmount || 0) > 0 &&
+        (i.status === 'Confirming' || (i.status === 'Active' && new Date(i.expiresAt).getTime() >= now.getTime()))
+    );
+    return found || null;
+  }
+
+  async updateDepositIntentState(intentId, updates = {}) {
+    if (!intentId) return null;
+    const allowed = {};
+    if (updates.status) allowed.status = updates.status;
+    if (updates.matchedTxHash !== undefined) allowed.matchedTxHash = String(updates.matchedTxHash);
+    if (updates.confirmations !== undefined) allowed.confirmations = Number(updates.confirmations);
+    if (updates.requiredConfirmations !== undefined) allowed.requiredConfirmations = Number(updates.requiredConfirmations);
+    if (updates.depositId !== undefined) allowed.depositId = String(updates.depositId);
+    if (updates.senderAddress !== undefined) allowed.senderAddress = String(updates.senderAddress);
+    allowed.updatedAt = new Date();
+
+    if (this.isMongoConnected) {
+      return await DepositIntent.findOneAndUpdate(
+        { id: intentId },
+        { $set: allowed },
+        { returnDocument: 'after' }
+      ).lean();
+    }
+    const found = (this.localData.deposit_intents || []).find(i => i.id === intentId);
+    if (!found) return null;
+    Object.assign(found, { ...allowed, updatedAt: new Date().toISOString() });
+    this.saveLocalFallback(this.localData);
+    return found;
+  }
+
+  async getDepositIntent(intentId, userId) {
+    const cleanId = String(intentId || '').trim();
+    if (!cleanId) return null;
+    if (this.isMongoConnected) {
+      const query = { id: cleanId };
+      if (userId) query.userId = userId;
+      const doc = await DepositIntent.findOne(query).lean();
+      if (doc && doc.status === 'Active' && new Date(doc.expiresAt).getTime() < Date.now()) {
+        await DepositIntent.updateOne({ id: cleanId, status: 'Active' }, { $set: { status: 'Expired', updatedAt: new Date() } });
+        doc.status = 'Expired';
+      }
+      return doc;
+    }
+    const found = (this.localData.deposit_intents || []).find(
+      i => i.id === cleanId && (!userId || i.userId === userId)
+    );
+    if (found && found.status === 'Active' && new Date(found.expiresAt).getTime() < Date.now()) {
+      found.status = 'Expired';
+      found.updatedAt = new Date().toISOString();
+      this.saveLocalFallback(this.localData);
+    }
+    return found || null;
+  }
+
+  async markDepositIntentSubmitted(intentId) {
+    if (!intentId) return;
+    if (this.isMongoConnected) {
+      await DepositIntent.updateOne(
+        { id: intentId, status: 'Active' },
+        { $set: { status: 'Submitted', updatedAt: new Date() } }
+      );
+      return;
+    }
+    const found = (this.localData.deposit_intents || []).find(i => i.id === intentId);
+    if (found) {
+      found.status = 'Submitted';
+      found.updatedAt = new Date().toISOString();
+      this.saveLocalFallback(this.localData);
+    }
+  }
+
+  async getDepositById(depositId) {
+    const cleanId = String(depositId || '').trim();
+    if (!cleanId) return null;
+    if (this.isMongoConnected) {
+      return await DepositRequest.findOne({ id: cleanId }).lean();
+    }
+    return (this.localData.deposit_requests || []).find(d => d.id === cleanId) || null;
+  }
+
+  async createDepositRequest({
+    userId,
+    username,
+    intentId = '',
+    amount,
+    expectedAmount = 0,
+    network,
+    networkKey = '',
+    recipientAddress = '',
+    txHash,
+    senderAddress = '',
+    explorerUrl = '',
+    confirmations = 0,
+    requiredConfirmations = 30,
+    blockNumber = null,
+    blockTimestamp = null,
+    verificationStatus = 'Pending',
+    verificationDetails = '',
+    initialStatus = 'Pending',
+    autoCredit = false,
+    adminNote = ''
+  }) {
+    this.requirePrimaryDb();
+    const cleanTx = String(txHash || '').trim().toLowerCase();
+    const numAmt = parseFloat(Number(amount).toFixed(4));
     if (!userId) throw new Error('User authentication required');
     if (isNaN(numAmt) || numAmt < 1 || numAmt > 50000) throw new Error('Deposit amount must be between 1 and 50,000 USDT');
     if (!cleanTx || cleanTx.length < 10) throw new Error('Please enter a valid blockchain Transaction Hash / TxID');
 
+    const finalStatus = autoCredit ? 'Approved' : (['Pending', 'Confirming'].includes(initialStatus) ? initialStatus : 'Pending');
     const depositObj = {
       id: `DEP-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`,
       userId,
       username: username || '',
+      intentId: String(intentId || ''),
       amount: numAmt,
-      network: String(network || 'USDT (TRC20)').trim(),
+      expectedAmount: parseFloat(Number(expectedAmount || numAmt).toFixed(4)),
+      network: String(network || 'USDT (BEP20)').trim(),
+      networkKey: String(networkKey || 'BEP20').trim(),
+      recipientAddress: String(recipientAddress || '').trim(),
       txHash: cleanTx,
       senderAddress: String(senderAddress || '').trim(),
-      status: 'Pending',
-      adminNote: '',
+      explorerUrl: String(explorerUrl || '').trim(),
+      confirmations: Number(confirmations || 0),
+      requiredConfirmations: Number(requiredConfirmations || 30),
+      blockNumber: blockNumber != null ? Number(blockNumber) : null,
+      blockTimestamp: blockTimestamp ? new Date(blockTimestamp) : null,
+      verificationStatus: String(verificationStatus || 'Pending'),
+      verificationDetails: String(verificationDetails || ''),
+      autoCredited: Boolean(autoCredit),
+      status: finalStatus,
+      adminNote: String(adminNote || ''),
       createdAt: new Date(),
       updatedAt: new Date()
     };
 
+    const txTitle = autoCredit
+      ? `${depositObj.network} Deposit (Auto-Verified)`
+      : finalStatus === 'Confirming'
+      ? `${depositObj.network} Deposit (Confirming ${depositObj.confirmations}/${depositObj.requiredConfirmations})`
+      : `${depositObj.network} Deposit (Pending Verification)`;
+
     if (this.isMongoConnected) {
       const dup = await DepositRequest.findOne({ txHash: cleanTx }).lean();
-      if (dup) throw new Error('This Transaction Hash (TxID) has already been submitted');
-      const created = await DepositRequest.create(depositObj);
-      await this.insertTransaction({
-        id: `TX-${depositObj.id}`,
-        userId,
-        type: 'Credit',
-        title: `${depositObj.network} Deposit (Pending Verification)`,
-        amount: numAmt,
-        currency: 'USDT',
-        status: 'Pending'
+      if (dup) throw new Error('This Transaction Hash (TxID) has already been claimed');
+      if (intentId) {
+        const dupIntent = await DepositRequest.findOne({ intentId: String(intentId) }).lean();
+        if (dupIntent) throw new Error('This deposit session already has a claimed transaction');
+      }
+
+      const txResult = await this.runWithMongoTransaction(async (session) => {
+        const sOpt = session ? { session } : {};
+        let createdDocs;
+        try {
+          createdDocs = await DepositRequest.create([depositObj], sOpt);
+        } catch (err) {
+          if (err && err.code === 11000) {
+            throw new Error('This Transaction Hash (TxID) has already been claimed');
+          }
+          throw err;
+        }
+        const created = Array.isArray(createdDocs) ? createdDocs[0] : createdDocs;
+
+        await Transaction.create(
+          [
+            {
+              id: `TX-${depositObj.id}`,
+              userId,
+              type: 'Credit',
+              title: txTitle,
+              amount: numAmt,
+              currency: 'USDT',
+              status: autoCredit ? 'Completed' : 'Pending',
+              date: new Date().toLocaleDateString(),
+              createdAt: new Date()
+            }
+          ],
+          sOpt
+        );
+
+        let updatedUser = null;
+        if (autoCredit) {
+          const uDoc = await User.findOneAndUpdate(
+            { id: userId },
+            { $inc: { walletBalance: numAmt }, $set: { updatedAt: new Date() } },
+            { returnDocument: 'after', ...sOpt }
+          ).lean();
+          if (!uDoc) throw new Error('Target customer account not found during credit');
+          const rounded = parseFloat(Number(uDoc.walletBalance).toFixed(4));
+          if (rounded !== uDoc.walletBalance) {
+            await User.updateOne({ id: userId }, { $set: { walletBalance: rounded } }, sOpt);
+            uDoc.walletBalance = rounded;
+          }
+          updatedUser = this.sanitizeUser(uDoc);
+        }
+
+        return { deposit: created.toObject(), user: updatedUser };
       });
+
       await this.logAuditEvent({
-        action: 'DEPOSIT_SUBMIT',
+        action: autoCredit ? 'DEPOSIT_AUTO_CREDITED' : 'DEPOSIT_SUBMIT',
         category: 'Wallets',
         actor: username || userId,
-        details: `Customer ${userId} submitted ${numAmt} USDT deposit request (${depositObj.network})`,
-        metadata: { depositId: depositObj.id, txHash: cleanTx }
+        details: autoCredit
+          ? `Auto-verified & credited +${numAmt} USDT (${depositObj.network}) for ${userId}`
+          : `Customer ${userId} submitted ${numAmt} USDT deposit (${depositObj.network}) [${finalStatus}]`,
+        metadata: { depositId: depositObj.id, txHash: cleanTx, confirmations, verificationStatus }
       });
-      return created.toObject();
+
+      return txResult;
     }
 
-    if (!this.localData.deposit_requests) this.localData.deposit_requests = [];
-    if (this.localData.deposit_requests.some(d => d.txHash === cleanTx)) {
-      throw new Error('This Transaction Hash (TxID) has already been submitted');
+    throw new Error('Primary database required for crypto deposits');
+  }
+
+  async updateDepositVerificationState(depositId, fields = {}) {
+    const allowedUpdates = {};
+    if (fields.confirmations !== undefined) allowedUpdates.confirmations = Number(fields.confirmations);
+    if (fields.requiredConfirmations !== undefined) allowedUpdates.requiredConfirmations = Number(fields.requiredConfirmations);
+    if (fields.verificationStatus !== undefined) allowedUpdates.verificationStatus = String(fields.verificationStatus);
+    if (fields.verificationDetails !== undefined) allowedUpdates.verificationDetails = String(fields.verificationDetails);
+    if (fields.status && ['Pending', 'Confirming'].includes(fields.status)) allowedUpdates.status = fields.status;
+    if (fields.senderAddress !== undefined && fields.senderAddress) allowedUpdates.senderAddress = String(fields.senderAddress);
+    if (fields.blockNumber !== undefined && fields.blockNumber != null) allowedUpdates.blockNumber = Number(fields.blockNumber);
+    allowedUpdates.updatedAt = new Date();
+
+    if (this.isMongoConnected) {
+      const updated = await DepositRequest.findOneAndUpdate(
+        { id: depositId, status: { $in: ['Pending', 'Confirming'] } },
+        { $set: allowedUpdates },
+        { returnDocument: 'after' }
+      ).lean();
+      if (updated && updated.status === 'Confirming') {
+        await Transaction.updateOne(
+          { id: `TX-${updated.id}` },
+          { $set: { title: `${updated.network} Deposit (Confirming ${updated.confirmations}/${updated.requiredConfirmations})` } }
+        );
+      }
+      return updated;
     }
-    this.localData.deposit_requests.unshift({ ...depositObj, createdAt: depositObj.createdAt.toISOString(), updatedAt: depositObj.updatedAt.toISOString() });
-    await this.insertTransaction({
-      id: `TX-${depositObj.id}`,
-      userId,
-      type: 'Credit',
-      title: `${depositObj.network} Deposit (Pending Verification)`,
-      amount: numAmt,
-      currency: 'USDT',
-      status: 'Pending'
-    });
+
+    const dep = (this.localData.deposit_requests || []).find(
+      d => d.id === depositId && ['Pending', 'Confirming'].includes(d.status)
+    );
+    if (!dep) return null;
+    Object.assign(dep, { ...allowedUpdates, updatedAt: new Date().toISOString() });
     this.saveLocalFallback(this.localData);
-    return depositObj;
+    return dep;
   }
 
   async getDepositRequests({ status, userId, limit = 100 } = {}) {
@@ -2519,69 +2956,91 @@ class DatabaseManager {
     return list.slice(0, limit);
   }
 
-  async approveDepositRequest(depositId, adminNote = '') {
-    let dep = null;
-    if (this.isMongoConnected) {
-      dep = await DepositRequest.findOneAndUpdate(
-        { id: depositId, status: 'Pending' },
-        { $set: { status: 'Approved', adminNote, updatedAt: new Date() } },
-        { returnDocument: 'after' }
-      ).lean();
-      if (!dep) return null;
-      await Transaction.updateOne(
-        { id: `TX-${dep.id}` },
-        { $set: { status: 'Completed', title: `${dep.network} Deposit Approved` } }
-      );
-    } else {
-      dep = (this.localData.deposit_requests || []).find(d => d.id === depositId && d.status === 'Pending');
-      if (!dep) return null;
-      dep.status = 'Approved';
-      dep.adminNote = adminNote;
-      dep.updatedAt = new Date().toISOString();
-      const tx = (this.localData.transactions || []).find(t => t.id === `TX-${dep.id}`);
-      if (tx) {
-        tx.status = 'Completed';
-        tx.title = `${dep.network} Deposit Approved`;
-      }
-      this.saveLocalFallback(this.localData);
+  async approveDepositRequest(depositId, adminNote = '', { autoCredited = false, verifiedMeta = null } = {}) {
+    this.requirePrimaryDb();
+    const extraSet = {};
+    if (verifiedMeta) {
+      if (verifiedMeta.amount > 0) extraSet.amount = parseFloat(Number(verifiedMeta.amount).toFixed(4));
+      if (verifiedMeta.confirmations != null) extraSet.confirmations = Number(verifiedMeta.confirmations);
+      if (verifiedMeta.verificationStatus) extraSet.verificationStatus = String(verifiedMeta.verificationStatus);
+      if (verifiedMeta.verificationDetails) extraSet.verificationDetails = String(verifiedMeta.verificationDetails);
+      if (verifiedMeta.blockNumber != null) extraSet.blockNumber = Number(verifiedMeta.blockNumber);
+      if (verifiedMeta.senderAddress) extraSet.senderAddress = String(verifiedMeta.senderAddress);
     }
 
-    const updatedUser = await this.atomicCreditBalance(dep.userId, dep.amount);
-    await this.logAuditEvent({
-      action: 'DEPOSIT_APPROVED',
-      category: 'Wallets',
-      details: `Approved deposit ${dep.id}: +${dep.amount} USDT credited to ${dep.userId}`,
-      metadata: { depositId: dep.id, userId: dep.userId, amount: dep.amount, txHash: dep.txHash }
+    const result = await this.runWithMongoTransaction(async (session) => {
+      const sOpt = session ? { session } : {};
+      const dep = await DepositRequest.findOneAndUpdate(
+        { id: depositId, status: { $in: ['Pending', 'Confirming'] } },
+        {
+          $set: {
+            ...extraSet,
+            status: 'Approved',
+            autoCredited: Boolean(autoCredited),
+            adminNote,
+            updatedAt: new Date()
+          }
+        },
+        { returnDocument: 'after', ...sOpt }
+      ).lean();
+      if (!dep) return null;
+
+      await Transaction.updateOne(
+        { id: `TX-${dep.id}` },
+        {
+          $set: {
+            amount: dep.amount,
+            status: 'Completed',
+            title: autoCredited ? `${dep.network} Deposit (Auto-Verified)` : `${dep.network} Deposit Approved`
+          }
+        },
+        sOpt
+      );
+
+      const creditAmt = parseFloat(Number(dep.amount).toFixed(4));
+      const uDoc = await User.findOneAndUpdate(
+        { id: dep.userId },
+        { $inc: { walletBalance: creditAmt }, $set: { updatedAt: new Date() } },
+        { returnDocument: 'after', ...sOpt }
+      ).lean();
+      if (!uDoc) throw new Error('Customer account not found while crediting deposit');
+      const rounded = parseFloat(Number(uDoc.walletBalance).toFixed(4));
+      if (rounded !== uDoc.walletBalance) {
+        await User.updateOne({ id: dep.userId }, { $set: { walletBalance: rounded } }, sOpt);
+        uDoc.walletBalance = rounded;
+      }
+
+      return { deposit: dep, user: this.sanitizeUser(uDoc) };
     });
-    return { deposit: dep, user: updatedUser };
+
+    if (!result) return null;
+
+    await this.logAuditEvent({
+      action: autoCredited ? 'DEPOSIT_AUTO_CREDITED' : 'DEPOSIT_APPROVED',
+      category: 'Wallets',
+      details: `${autoCredited ? 'Auto-verified' : 'Approved'} deposit ${result.deposit.id}: +${result.deposit.amount} USDT credited to ${result.deposit.userId}`,
+      metadata: {
+        depositId: result.deposit.id,
+        userId: result.deposit.userId,
+        amount: result.deposit.amount,
+        txHash: result.deposit.txHash
+      }
+    });
+    return result;
   }
 
   async rejectDepositRequest(depositId, adminNote = 'TxID could not be verified on-chain') {
-    let dep = null;
-    if (this.isMongoConnected) {
-      dep = await DepositRequest.findOneAndUpdate(
-        { id: depositId, status: 'Pending' },
-        { $set: { status: 'Rejected', adminNote, updatedAt: new Date() } },
-        { returnDocument: 'after' }
-      ).lean();
-      if (!dep) return null;
-      await Transaction.updateOne(
-        { id: `TX-${dep.id}` },
-        { $set: { status: 'Failed', title: `${dep.network} Deposit Rejected` } }
-      );
-    } else {
-      dep = (this.localData.deposit_requests || []).find(d => d.id === depositId && d.status === 'Pending');
-      if (!dep) return null;
-      dep.status = 'Rejected';
-      dep.adminNote = adminNote;
-      dep.updatedAt = new Date().toISOString();
-      const tx = (this.localData.transactions || []).find(t => t.id === `TX-${dep.id}`);
-      if (tx) {
-        tx.status = 'Failed';
-        tx.title = `${dep.network} Deposit Rejected`;
-      }
-      this.saveLocalFallback(this.localData);
-    }
+    this.requirePrimaryDb();
+    const dep = await DepositRequest.findOneAndUpdate(
+      { id: depositId, status: { $in: ['Pending', 'Confirming'] } },
+      { $set: { status: 'Rejected', adminNote, updatedAt: new Date() } },
+      { returnDocument: 'after' }
+    ).lean();
+    if (!dep) return null;
+    await Transaction.updateOne(
+      { id: `TX-${dep.id}` },
+      { $set: { status: 'Failed', title: `${dep.network} Deposit Rejected` } }
+    );
 
     await this.logAuditEvent({
       action: 'DEPOSIT_REJECTED',

@@ -22,6 +22,13 @@ export default function AdminSettingsTab({ onUnauthorized }) {
   const [maintMsg, setMaintMsg] = useState('');
   const [orderPrefix, setOrderPrefix] = useState('1TOPUPZONE');
 
+  // Inbuilt USDT BEP20 Auto-Gateway
+  const [cryptoEnabled, setCryptoEnabled] = useState(false);
+  const [autoCreditVerified, setAutoCreditVerified] = useState(true);
+  const [minDepositUSDT, setMinDepositUSDT] = useState('1');
+  const [maxAutoCreditUSDT, setMaxAutoCreditUSDT] = useState('2500');
+  const [bep20Address, setBep20Address] = useState('');
+
   const [currPass, setCurrPass] = useState('');
   const [newPass, setNewPass] = useState('');
 
@@ -50,6 +57,15 @@ export default function AdminSettingsTab({ onUnauthorized }) {
           setMaintMsg(s.maintenance_mode.message || '');
         }
         if (s.order_prefix) setOrderPrefix(s.order_prefix);
+        if (s.deposit_addresses) {
+          setBep20Address(s.deposit_addresses.bep20 || '');
+        }
+        if (s.crypto_gateway_config) {
+          setCryptoEnabled(Boolean(s.crypto_gateway_config.enabled));
+          setAutoCreditVerified(s.crypto_gateway_config.autoCreditVerified !== false);
+          setMinDepositUSDT(String(s.crypto_gateway_config.minDepositUSDT ?? 1));
+          setMaxAutoCreditUSDT(String(s.crypto_gateway_config.maxAutoCreditUSDT ?? 2500));
+        }
       }
     } catch {
       // Non-fatal
@@ -78,13 +94,29 @@ export default function AdminSettingsTab({ onUnauthorized }) {
             manual_topup_config: { enabled: manualEnabled, instructions: manualInstructions.trim() },
             maintenance_mode: { active: maintActive, message: maintMsg.trim() },
             order_prefix: orderPrefix.trim() || '1TOPUPZONE',
+            deposit_addresses: {
+              trc20: '',
+              bep20: bep20Address.trim(),
+              polygon: '',
+            },
+            crypto_gateway_config: {
+              enabled: cryptoEnabled,
+              autoCreditVerified,
+              requireSenderMatch: false,
+              minDepositUSDT: parseFloat(minDepositUSDT) || 1,
+              maxAutoCreditUSDT: parseFloat(maxAutoCreditUSDT) || 2500,
+              intentTtlMinutes: 15,
+            },
           },
         },
         { onUnauthorized }
       );
-      showToast(res.success ? res.message || 'Platform settings saved!' : res.error || 'Failed to save', res.success ? 'pink' : 'error');
-    } catch {
-      showToast('Network error saving settings', 'error');
+      showToast(
+        res.success ? res.message || 'Platform settings saved!' : res.error || 'Failed to save',
+        res.success ? 'pink' : 'error'
+      );
+    } catch (err) {
+      showToast(err.message || 'Failed to save settings', 'error');
     } finally {
       setSaving(false);
     }
@@ -164,9 +196,70 @@ export default function AdminSettingsTab({ onUnauthorized }) {
         </div>
       </div>
 
+      {/* Inbuilt USDT (BEP20) Auto-Gateway Configuration */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <h3>🛡️ Inbuilt USDT (BEP20) Auto-Verified Crypto Gateway</h3>
+          <span className="status-badge">15-Min Timeout • Unique Decimal Tag • Zero TxHash</span>
+        </div>
+        <div className="subpage-grid-2">
+          <div className="subpage-form">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, color: 'var(--forest-green)' }}>
+              <input type="checkbox" checked={cryptoEnabled} onChange={(e) => setCryptoEnabled(e.target.checked)} />
+              Enable Automated USDT (BEP20) Deposit Gateway
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input type="checkbox" checked={autoCreditVerified} onChange={(e) => setAutoCreditVerified(e.target.checked)} />
+              Auto-Credit Balance Automatically Once 30 BSC Confirmations Complete (Dual-RPC Quorum)
+            </label>
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <div style={{ flex: 1 }}>
+                <label>Minimum Deposit (USDT)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="1000"
+                  step="0.01"
+                  className="subpage-input"
+                  value={minDepositUSDT}
+                  onChange={(e) => setMinDepositUSDT(e.target.value)}
+                />
+              </div>
+              <div style={{ flex: 1 }}>
+                <label>Max Auto-Credit Ceiling (USD)</label>
+                <input
+                  type="number"
+                  min="5"
+                  max="50000"
+                  step="1"
+                  className="subpage-input"
+                  value={maxAutoCreditUSDT}
+                  onChange={(e) => setMaxAutoCreditUSDT(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="subpage-form">
+            <div>
+              <label>Merchant USDT (BEP20 / BNB Smart Chain) Receiving Wallet</label>
+              <input
+                className="subpage-input mono"
+                placeholder="0x... (42-character BNB Smart Chain address)"
+                value={bep20Address}
+                onChange={(e) => setBep20Address(e.target.value)}
+              />
+              <span style={{ display: 'block', fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: 6 }}>
+                Senders can pay from any wallet/exchange (no sender address or TxHash required). Each session locks a unique 4-decimal amount for 15 minutes and auto-scans BSC USDT logs without any BscScan API key.
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div>
         <button type="button" className="neu-btn pink-btn" disabled={saving} onClick={handleSaveAll}>
-          {saving ? 'Saving Settings...' : '💾 Save All Settings to Database'}
+          {saving ? 'Validating & Saving...' : '💾 Save All Settings to Database'}
         </button>
       </div>
 

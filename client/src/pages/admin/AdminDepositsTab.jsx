@@ -6,6 +6,9 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
   const { showToast } = useToast();
 
   const [users, setUsers] = useState([]);
+  const [deposits, setDeposits] = useState([]);
+  const [depositFilter, setDepositFilter] = useState('all');
+  const [verifyingId, setVerifyingId] = useState('');
   const [adjustments, setAdjustments] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -20,8 +23,9 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, aRes, tRes] = await Promise.all([
+      const [uRes, dRes, aRes, tRes] = await Promise.all([
         adminRequest('/api/admin/users', {}, { onUnauthorized }),
+        adminRequest('/api/admin/deposits?status=all', {}, { onUnauthorized }),
         adminRequest('/api/admin/wallet-credits', {}, { onUnauthorized }),
         adminRequest('/api/admin/tickets', {}, { onUnauthorized }),
       ]);
@@ -29,10 +33,11 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
         setUsers(uRes.users);
         if (!selectedUserId && uRes.users.length > 0) setSelectedUserId(uRes.users[0].id);
       }
+      if (dRes?.success && Array.isArray(dRes.deposits)) setDeposits(dRes.deposits);
       if (aRes?.success && Array.isArray(aRes.adjustments)) setAdjustments(aRes.adjustments);
       if (tRes?.success && Array.isArray(tRes.tickets)) setTickets(tRes.tickets);
     } catch (err) {
-      if (err.message !== 'Unauthorized') showToast('Failed to load credits & tickets', 'error');
+      if (err.message !== 'Unauthorized') showToast('Failed to load credits & deposits', 'error');
     } finally {
       setLoading(false);
     }
@@ -102,8 +107,189 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
     }
   }
 
+  const visibleDeposits = useMemo(() => {
+    if (depositFilter === 'all') return deposits;
+    return deposits.filter((d) => d.status === depositFilter);
+  }, [deposits, depositFilter]);
+
+  async function handleVerifyOnChain(depId) {
+    setVerifyingId(depId);
+    try {
+      const res = await adminRequest(
+        `/api/admin/deposits/${encodeURIComponent(depId)}/verify`,
+        { method: 'POST' },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        showToast(res.message, 'pink');
+        loadAll();
+        onCreditApplied?.();
+      } else {
+        showToast(res.error || 'On-chain check failed', 'error');
+        loadAll();
+      }
+    } catch (err) {
+      showToast(err.message || 'Verification error', 'error');
+    } finally {
+      setVerifyingId('');
+    }
+  }
+
+  async function handleApproveDeposit(depId) {
+    try {
+      const res = await adminRequest(
+        `/api/admin/deposits/${encodeURIComponent(depId)}/approve`,
+        { method: 'POST', body: { adminNote: 'Approved by Admin' } },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        showToast(res.message, 'pink');
+        loadAll();
+        onCreditApplied?.();
+      } else {
+        showToast(res.error || 'Approve failed', 'error');
+      }
+    } catch (err) {
+      showToast(err.message || 'Approve error', 'error');
+    }
+  }
+
+  async function handleRejectDeposit(depId) {
+    const reason = window.prompt('Reason for rejecting this deposit:', 'TxID could not be verified on-chain');
+    if (reason === null) return;
+    try {
+      const res = await adminRequest(
+        `/api/admin/deposits/${encodeURIComponent(depId)}/reject`,
+        { method: 'POST', body: { adminNote: reason.trim() || 'Rejected by Admin' } },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        showToast(res.message, 'info');
+        loadAll();
+      } else {
+        showToast(res.error || 'Reject failed', 'error');
+      }
+    } catch (err) {
+      showToast(err.message || 'Reject error', 'error');
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {/* Live Crypto Deposit Verification Queue */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <h3>🛡️ Crypto Deposit Verification Queue ({deposits.length})</h3>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {['all', 'Pending', 'Confirming', 'Approved', 'Rejected'].map((st) => (
+              <button
+                key={st}
+                type="button"
+                className={`action-btn-sm ${depositFilter === st ? 'pink-btn' : ''}`}
+                style={depositFilter === st ? { background: 'var(--forest-green)', color: '#fff', borderColor: 'var(--forest-green)' } : undefined}
+                onClick={() => setDepositFilter(st)}
+              >
+                {st === 'all' ? 'All' : st}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>Deposit ID</th>
+                <th>Customer</th>
+                <th>Network &amp; Amount</th>
+                <th>TxHash / Verification</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: '1rem' }}>Loading deposits...</td></tr>
+              ) : visibleDeposits.length === 0 ? (
+                <tr><td colSpan={6} style={{ textAlign: 'center', padding: '1.4rem', color: 'var(--text-muted)' }}>No crypto deposits in this filter.</td></tr>
+              ) : (
+                visibleDeposits.map((d) => {
+                  const canAct = d.status === 'Pending' || d.status === 'Confirming';
+                  return (
+                    <tr key={d.id}>
+                      <td className="mono" style={{ fontWeight: 700, fontSize: '0.78rem' }}>{d.id}</td>
+                      <td>
+                        <strong>{d.username || d.userId}</strong>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{d.userId}</div>
+                      </td>
+                      <td>
+                        <strong style={{ color: '#059669' }}>
+                          {Number(d.amount || 0).toFixed(4).endsWith('00')
+                            ? Number(d.amount || 0).toFixed(2)
+                            : Number(d.amount || 0).toFixed(4)}{' '}
+                          USDT
+                        </strong>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{d.network}</div>
+                      </td>
+                      <td style={{ maxWidth: 280, fontSize: '0.75rem' }}>
+                        <div className="mono" style={{ wordBreak: 'break-all' }}>
+                          {d.explorerUrl ? (
+                            <a href={d.explorerUrl} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--forest-green)' }}>
+                              {d.txHash.slice(0, 14)}...{d.txHash.slice(-8)} ↗
+                            </a>
+                          ) : (
+                            d.txHash
+                          )}
+                        </div>
+                        <div style={{ color: 'var(--text-muted)', marginTop: 2 }}>
+                          Confs: {d.confirmations || 0}/{d.requiredConfirmations || 19} • {d.verificationDetails || d.verificationStatus || 'Pending'}
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`status-badge status-${d.status}`}>{d.status}</span>
+                      </td>
+                      <td>
+                        {canAct ? (
+                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="action-btn-sm"
+                              disabled={verifyingId === d.id}
+                              onClick={() => handleVerifyOnChain(d.id)}
+                            >
+                              {verifyingId === d.id ? 'Checking...' : '🔍 Verify'}
+                            </button>
+                            <button
+                              type="button"
+                              className="action-btn-sm"
+                              style={{ color: '#059669' }}
+                              onClick={() => handleApproveDeposit(d.id)}
+                            >
+                              ✅ Approve
+                            </button>
+                            <button
+                              type="button"
+                              className="action-btn-sm"
+                              style={{ color: '#DC2626' }}
+                              onClick={() => handleRejectDeposit(d.id)}
+                            >
+                              ✕ Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            {d.autoCredited ? 'Auto-Credited' : d.adminNote || 'Processed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div className="subpage-grid-2">
         {/* Quick Manual Credit Desk */}
         <div className="admin-card">

@@ -399,3 +399,235 @@
   font-size: 0.82rem;
   color: var(--text-dark);
 }
+
+/* Inbuilt USDT Crypto Gateway */
+.crypto-net-pills {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 0.55rem;
+}
+
+.crypto-net-pill {
+  border: 1.5px solid rgba(20, 66, 52, 0.16);
+  background: var(--butter-cream-bg);
+  color: var(--forest-green);
+  border-radius: 12px;
+  padding: 0.65rem 0.75rem;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
+  transition: var(--transition);
+}
+
+.crypto-net-pill strong {
+  font-size: 0.84rem;
+}
+
+.crypto-net-pill span {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.crypto-net-pill.active {
+  background: var(--forest-green);
+  border-color: var(--forest-green);
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(20, 66, 52, 0.22);
+}
+
+.crypto-net-pill.active span {
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.crypto-intent-box {
+  background: var(--butter-cream-bg);
+  border: 1.5px solid rgba(20, 66, 52, 0.15);
+  border-radius: 14px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.crypto-intent-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.crypto-timer-pill {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+}
+
+.crypto-timer-pill.expired {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.crypto-qr-layout {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.crypto-qr-card {
+  width: 146px;
+  height: 146px;
+  padding: 8px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(20, 66, 52, 0.14);
+  box-shadow: var(--shadow-convex-soft);
+  flex-shrink: 0;
+}
+
+.crypto-qr-card img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.crypto-addr-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1.5px solid rgba(20, 66, 52, 0.16);
+}
+
+.crypto-addr-box code {
+  font-size: 0.78rem;
+  font-weight: 700;
+  word-break: break-all;
+  color: var(--forest-green);
+}
+
+.crypto-security-note {
+  font-size: 0.78rem;
+  line-height: 1.48;
+  color: var(--text-muted);
+  background: rgba(20, 66, 52, 0.05);
+  border-radius: 9px;
+  padding: 0.55rem 0.7rem;
+}
+
+.crypto-deposit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  background: var(--butter-cream-bg);
+  border: 1px solid rgba(20, 66, 52, 0.1);
+}
+
+.crypto-amount-hero {
+  background: linear-gradient(135deg, var(--forest-green-dark) 0%, var(--forest-green) 100%);
+  color: #ffffff;
+  border-radius: 12px;
+  padding: 0.9rem 1.05rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.crypto-exact-num {
+  font-size: clamp(1.3rem, 3vw, 1.7rem);
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.crypto-exact-num span {
+  font-size: 0.9rem;
+  color: #86efac;
+  font-weight: 700;
+}
+
+.crypto-live-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  background: rgba(5, 150, 105, 0.08);
+  border: 1px solid rgba(5, 150, 105, 0.24);
+  color: #065f46;
+}
+
+.crypto-live-banner.confirming {
+  background: rgba(37, 99, 235, 0.09);
+  border-color: rgba(37, 99, 235, 0.25);
+  color: #1e40af;
+}
+
+.crypto-live-banner.expired {
+  background: rgba(220, 38, 38, 0.09);
+  border-color: rgba(220, 38, 38, 0.25);
+  color: #991b1b;
+}
+
+.crypto-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+  animation: pulseStatusDot 1.6s ease-in-out infinite;
+}
+
+@keyframes pulseStatusDot {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  white-space: nowrap;
+}
+
+.status-badge.status-Pending {
+  background: rgba(245, 158, 11, 0.15);
+  color: #b45309;
+}
+
+.status-badge.status-Confirming {
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+}
+
+.status-badge.status-Rejected {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
