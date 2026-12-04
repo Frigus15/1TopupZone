@@ -5,6 +5,8 @@ import { useToast } from '../../context/ToastContext';
 export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
   const { showToast } = useToast();
   const [status, setStatus] = useState(null);
+  const [smileStatus, setSmileStatus] = useState(null);
+  const [smileBalance, setSmileBalance] = useState(null);
   const [games, setGames] = useState([]);
 
   const [testGameId, setTestGameId] = useState('');
@@ -16,13 +18,23 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
   const [denomOutput, setDenomOutput] = useState('Select a game above and click "Fetch Live Prices" to query Topix wholesale rates.');
   const [fetchingDenoms, setFetchingDenoms] = useState(false);
 
+  const [smileRegion, setSmileRegion] = useState('br');
+  const [smileProduct, setSmileProduct] = useState('mobilelegends');
+  const [smileOutput, setSmileOutput] = useState('Enter a Smile.One product code (e.g. mobilelegends) and click "Fetch Product List".');
+  const [fetchingSmile, setFetchingSmile] = useState(false);
+  const [smileUserId, setSmileUserId] = useState('');
+  const [smileZoneId, setSmileZoneId] = useState('');
+  const [smileVerifyOutput, setSmileVerifyOutput] = useState(null);
+
   const loadInfo = useCallback(async () => {
     try {
-      const [st, gRes] = await Promise.all([
+      const [st, smSt, gRes] = await Promise.all([
         adminRequest('/api/topix/status', {}, { onUnauthorized }),
+        adminRequest('/api/admin/smileone/status', {}, { onUnauthorized }),
         adminRequest('/api/admin/games', {}, { onUnauthorized }),
       ]);
       if (st) setStatus(st);
+      if (smSt) setSmileStatus(smSt);
       if (gRes?.success && Array.isArray(gRes.games)) {
         const sorted = [...gRes.games].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
         setGames(sorted);
@@ -50,6 +62,75 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
       }
     } catch {
       showToast('Balance query error', 'error');
+    }
+  }
+
+  async function handleCheckSmileBalance() {
+    try {
+      showToast(`Checking live Smile.One (${smileRegion.toUpperCase()}) Smile Coins...`, 'pink');
+      const res = await adminRequest(`/api/admin/smileone/balance?region=${encodeURIComponent(smileRegion)}`, {}, { onUnauthorized });
+      if (res.success) {
+        setSmileBalance(res.balance);
+        showToast(`Smile.One (${smileRegion.toUpperCase()}) Balance: ${res.balance} Smile Coins`, 'pink');
+      } else {
+        showToast(res.error || 'Could not query Smile.One balance', 'error');
+      }
+    } catch {
+      showToast('Smile.One balance query error', 'error');
+    }
+  }
+
+  async function handleFetchSmileProducts() {
+    const clean = String(smileProduct || '').trim();
+    if (!clean) return showToast('Enter a Smile.One product code first', 'error');
+    setFetchingSmile(true);
+    setSmileOutput(`Querying Smile.One (${smileRegion.toUpperCase()}) /smilecoin/api/productlist for "${clean}"...`);
+    try {
+      const res = await adminRequest(
+        '/api/admin/smileone/products',
+        { method: 'POST', body: { product: clean, region: smileRegion } },
+        { onUnauthorized }
+      );
+      if (res?.success) {
+        setSmileOutput(`// Fetched ${clean} (${smileRegion.toUpperCase()}) — ${(res.products || []).length} packs at ${new Date().toLocaleTimeString()}\n${JSON.stringify(res.products || res.raw, null, 2)}`);
+        showToast(`Fetched ${(res.products || []).length} packs from Smile.One (${smileRegion.toUpperCase()})`, 'pink');
+      } else {
+        setSmileOutput(`Error: ${res?.error || 'Could not fetch product list'}`);
+      }
+    } catch {
+      setSmileOutput('Error querying Smile.One product list.');
+    } finally {
+      setFetchingSmile(false);
+    }
+  }
+
+  async function handleVerifySmileRole(e) {
+    e.preventDefault();
+    setSmileVerifyOutput({ loading: true, text: `Calling Smile.One (${smileRegion.toUpperCase()}) /smilecoin/api/getrole...` });
+    try {
+      const res = await adminRequest(
+        '/api/admin/smileone/verify-id',
+        {
+          method: 'POST',
+          body: {
+            product: smileProduct.trim() || 'mobilelegends',
+            userid: smileUserId.trim(),
+            zoneid: smileZoneId.trim(),
+            region: smileRegion,
+          },
+        },
+        { onUnauthorized }
+      );
+      if (res?.success) {
+        setSmileVerifyOutput({
+          ok: true,
+          text: `✓ Validated via Smile.One • IGN: ${res.username}${res.zone ? ` • Zone: ${res.zone}` : ''}`,
+        });
+      } else {
+        setSmileVerifyOutput({ ok: false, text: `❌ ${res?.error || 'Player not found'}` });
+      }
+    } catch {
+      setSmileVerifyOutput({ ok: false, text: 'Smile.One verification error' });
     }
   }
 
@@ -209,6 +290,120 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
             }}
           >
             {denomOutput}
+          </pre>
+        </div>
+      </div>
+
+      {/* Smile.One Secondary Gateway Section */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <h3>😊 Smile.One Reseller Gateway (smile.one)</h3>
+          <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              className="subpage-select"
+              style={{ width: 'auto', minWidth: 185 }}
+              value={smileRegion}
+              onChange={(e) => setSmileRegion(e.target.value)}
+            >
+              <option value="br">Brazil (BRL - /br)</option>
+              <option value="ph">Philippines (PHP - /ph)</option>
+            </select>
+            <button type="button" className="neu-btn pink-btn" onClick={handleCheckSmileBalance}>
+              🪙 Check Smile Coin Balance
+            </button>
+          </div>
+        </div>
+        <div className="subpage-grid-3">
+          <div className="stat-tile">
+            <span className="stat-tile-label">Endpoint Host</span>
+            <span style={{ fontWeight: 700 }}>{smileStatus?.baseUrl || 'https://www.smile.one'}</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-tile-label">Merchant UID / Email</span>
+            <span style={{ fontWeight: 700 }}>
+              {smileStatus?.uid ? `${smileStatus.uid} (${smileStatus.emailMasked || ''})` : 'Not Set'}
+            </span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-tile-label">Gateway Mode / Balance</span>
+            <span style={{ fontWeight: 700 }}>
+              {smileStatus?.configured
+                ? `🟢 Configured${smileBalance !== null ? ` • ${smileBalance} SC` : ''}`
+                : '⚪ Add SMILEONE_* to .env'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="subpage-grid-2">
+        <div className="admin-card">
+          <div className="admin-card-head">
+            <h3>🧪 Smile.One Role Verification (/getrole)</h3>
+          </div>
+          <form className="subpage-form" onSubmit={handleVerifySmileRole}>
+            <div>
+              <label>Smile.One Product Code</label>
+              <input
+                className="subpage-input"
+                placeholder="mobilelegends"
+                value={smileProduct}
+                onChange={(e) => setSmileProduct(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label>Player ID (userid)</label>
+              <input className="subpage-input" value={smileUserId} onChange={(e) => setSmileUserId(e.target.value)} required />
+            </div>
+            <div>
+              <label>Zone / Server ID (zoneid)</label>
+              <input className="subpage-input" value={smileZoneId} onChange={(e) => setSmileZoneId(e.target.value)} />
+            </div>
+            <button type="submit" className="neu-btn primary-btn">Test Smile.One Role</button>
+          </form>
+          {smileVerifyOutput && (
+            <div
+              style={{
+                marginTop: '0.85rem',
+                fontSize: '0.84rem',
+                fontWeight: 700,
+                color: smileVerifyOutput.loading ? 'var(--text-muted)' : smileVerifyOutput.ok ? '#059669' : '#DC2626',
+              }}
+            >
+              {smileVerifyOutput.text}
+            </div>
+          )}
+        </div>
+
+        <div className="admin-card">
+          <div className="admin-card-head">
+            <h3>📦 Smile.One Product Catalog (/productlist)</h3>
+          </div>
+          <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '0.85rem', flexWrap: 'wrap' }}>
+            <input
+              className="subpage-input"
+              style={{ flex: 1 }}
+              placeholder="e.g. mobilelegends, freefire, pubgm"
+              value={smileProduct}
+              onChange={(e) => setSmileProduct(e.target.value)}
+            />
+            <button type="button" className="neu-btn pink-btn" disabled={fetchingSmile} onClick={handleFetchSmileProducts}>
+              {fetchingSmile ? '⏳ Fetching...' : 'Fetch Product List'}
+            </button>
+          </div>
+          <pre
+            className="mono"
+            style={{
+              background: 'var(--butter-cream-bg)',
+              padding: '0.9rem',
+              borderRadius: 10,
+              fontSize: '0.76rem',
+              maxHeight: 240,
+              overflow: 'auto',
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {smileOutput}
           </pre>
         </div>
       </div>

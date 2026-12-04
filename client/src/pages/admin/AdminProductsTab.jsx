@@ -57,6 +57,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     category: 'Games',
     isTrending: false,
     apiProvider: 'topix',
+    smileRegion: 'br',
     publisher: 'Official Publisher',
     type: 'Player ID Top-Up',
     topixGameCode: '',
@@ -68,6 +69,8 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   });
   const [pkgRows, setPkgRows] = useState([]);
   const [reqMeta, setReqMeta] = useState(null);
+  const [smileFetchStatus, setSmileFetchStatus] = useState(null);
+  const [fetchingSmilePacks, setFetchingSmilePacks] = useState(false);
 
   // Add Package Modal
   const [addPkgGame, setAddPkgGame] = useState(null);
@@ -276,12 +279,14 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     setEditMode('create');
     setOriginalId('');
     setReqMeta(null);
+    setSmileFetchStatus(null);
     setProdForm({
       id: '',
       name: '',
       category: 'Games',
       isTrending: false,
       apiProvider: 'topix',
+      smileRegion: 'br',
       publisher: 'Official Publisher',
       type: 'Player ID Top-Up',
       topixGameCode: '',
@@ -301,6 +306,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   function openEditProduct(g) {
     setEditMode('edit');
     setOriginalId(g.id);
+    setSmileFetchStatus(null);
     setReqMeta({
       topixCode: g.topixGameCode || g.id,
       isVoucher: Boolean(g.isVoucher),
@@ -316,6 +322,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
       category: resolveProductCategory(g.category),
       isTrending: Boolean(g.isTrending),
       apiProvider: g.apiProvider || 'topix',
+      smileRegion: g.smileRegion || 'br',
       publisher: g.publisher || '',
       type: g.type || 'Player ID Top-Up',
       topixGameCode: g.topixGameCode || '',
@@ -363,6 +370,55 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     return null;
   }
 
+  async function fetchSmileOnePackages(code, region) {
+    const clean = String(code || '').trim();
+    const targetRegion = region || prodForm.smileRegion || 'br';
+    if (!clean) {
+      showToast('Enter the Smile.One product code (e.g. mobilelegends) first', 'error');
+      return;
+    }
+    setFetchingSmilePacks(true);
+    setSmileFetchStatus({ ok: null, text: `Fetching ${clean} (${targetRegion.toUpperCase()}) packages...` });
+    try {
+      const res = await adminRequest(
+        '/api/admin/smileone/products',
+        { method: 'POST', body: { product: clean, region: targetRegion } },
+        { onUnauthorized }
+      );
+      if (res?.success && Array.isArray(res.products) && res.products.length > 0) {
+        const margin = Number(prodForm.defaultMargin || 0);
+        const mapped = res.products.map((item, idx) => {
+          const raw = Number(item.price) > 0 ? Number(item.price) : 0.99;
+          const sell = Number((raw * (1 + margin / 100)).toFixed(2));
+          return {
+            id: `${(prodForm.id || clean).toLowerCase()}-s${idx + 1}`,
+            name: item.spu || `Pack #${item.id}`,
+            denom: String(item.id),
+            amount: parseInt(String(item.spu || '').replace(/[^0-9]/g, ''), 10) || (idx + 1),
+            rawPrice: raw,
+            price: sell,
+            profitPercent: margin,
+            discount: null,
+          };
+        });
+        setPkgRows(mapped);
+        const msg = `Imported ${mapped.length} packs from Smile.One (${targetRegion.toUpperCase()} / ${clean}). Verify Price (USDT) before saving.`;
+        setSmileFetchStatus({ ok: true, text: msg });
+        showToast(msg, 'pink');
+      } else {
+        const errMsg = res?.error || `No Smile.One packs found for "${clean}" (${targetRegion.toUpperCase()})`;
+        setSmileFetchStatus({ ok: false, text: errMsg });
+        showToast(errMsg, 'error');
+      }
+    } catch {
+      const errMsg = 'Failed to fetch Smile.One product list';
+      setSmileFetchStatus({ ok: false, text: errMsg });
+      showToast(errMsg, 'error');
+    } finally {
+      setFetchingSmilePacks(false);
+    }
+  }
+
   async function saveProduct(e) {
     e.preventDefault();
     const slug = prodForm.id.trim().toLowerCase();
@@ -385,7 +441,8 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
       });
 
     const topixCode = prodForm.topixGameCode.trim() || null;
-    const reqMatch = reqMeta && topixCode && reqMeta.topixCode?.toLowerCase() === topixCode.toLowerCase();
+    const isSmileOne = String(prodForm.apiProvider || 'topix').toLowerCase() === 'smileone';
+    const reqMatch = !isSmileOne && reqMeta && topixCode && reqMeta.topixCode?.toLowerCase() === topixCode.toLowerCase();
     const payload = {
       ...prodForm,
       id: slug,
@@ -400,7 +457,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
             inputSchema: reqMeta.inputSchema,
             fieldNotes: reqMeta.fieldNotes || '',
           }
-        : editMode === 'edit' && topixCode
+        : !isSmileOne && editMode === 'edit' && topixCode
         ? { fetchRequirements: true }
         : {}),
     };
@@ -610,6 +667,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
       category: 'Games',
       isTrending: false,
       apiProvider: 'topix',
+      smileRegion: 'br',
       publisher: 'Official Publisher',
       type: meta?.flowType || (meta?.requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up'),
       topixGameCode: g.code,
@@ -990,17 +1048,36 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                   <input className="subpage-input" value={prodForm.id} onChange={(e) => setProdForm({ ...prodForm, id: e.target.value })} required />
                 </div>
                 <div>
-                  <label>Topix Wholesale Code</label>
+                  <label>
+                    {prodForm.apiProvider === 'smileone' ? 'Smile.One Product Code' : 'Topix Wholesale Code'}
+                  </label>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input
                       className="subpage-input"
+                      placeholder={prodForm.apiProvider === 'smileone' ? 'e.g. mobilelegends' : ''}
                       value={prodForm.topixGameCode}
                       onChange={(e) => setProdForm({ ...prodForm, topixGameCode: e.target.value })}
                     />
-                    <button type="button" className="action-btn-sm" onClick={() => fetchRequirements(prodForm.topixGameCode || prodForm.id)}>
-                      Fetch Fields
-                    </button>
+                    {prodForm.apiProvider === 'smileone' ? (
+                      <button
+                        type="button"
+                        className="action-btn-sm"
+                        disabled={fetchingSmilePacks}
+                        onClick={() => fetchSmileOnePackages(prodForm.topixGameCode || prodForm.id)}
+                      >
+                        {fetchingSmilePacks ? '⏳ Importing...' : 'Import Packs'}
+                      </button>
+                    ) : (
+                      <button type="button" className="action-btn-sm" onClick={() => fetchRequirements(prodForm.topixGameCode || prodForm.id)}>
+                        Fetch Fields
+                      </button>
+                    )}
                   </div>
+                  {prodForm.apiProvider === 'smileone' && (
+                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: 4 }}>
+                      Use Smile.One&apos;s slug (e.g. <strong>mobilelegends</strong>, <strong>freefire</strong>, <strong>pubgm</strong>).
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label>Publisher</label>
@@ -1021,8 +1098,22 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                   <label>Fulfillment API Provider</label>
                   <select className="subpage-select" value={prodForm.apiProvider} onChange={(e) => setProdForm({ ...prodForm, apiProvider: e.target.value })}>
                     <option value="topix">Topix Reseller API (Active)</option>
+                    <option value="smileone">Smile.One Reseller API (smile.one)</option>
                   </select>
                 </div>
+                {prodForm.apiProvider === 'smileone' && (
+                  <div>
+                    <label>Smile.One Region (PHP or Brazil)</label>
+                    <select
+                      className="subpage-select"
+                      value={prodForm.smileRegion || 'br'}
+                      onChange={(e) => setProdForm({ ...prodForm, smileRegion: e.target.value })}
+                    >
+                      <option value="br">Brazil (BRL - /br)</option>
+                      <option value="ph">Philippines (PHP - /ph)</option>
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label>Currency Name</label>
                   <input className="subpage-input" value={prodForm.currencyName} onChange={(e) => setProdForm({ ...prodForm, currencyName: e.target.value })} />
@@ -1042,6 +1133,21 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                   </label>
                 </div>
               </div>
+
+              {prodForm.apiProvider === 'smileone' && smileFetchStatus && (
+                <div
+                  style={{
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    padding: '0.6rem 0.85rem',
+                    borderRadius: 8,
+                    background: smileFetchStatus.ok === false ? 'rgba(220,38,38,0.08)' : 'rgba(5,150,105,0.08)',
+                    color: smileFetchStatus.ok === false ? '#DC2626' : '#059669',
+                  }}
+                >
+                  {smileFetchStatus.text}
+                </div>
+              )}
 
               {reqMeta && (
                 <div style={{ fontSize: '0.8rem', padding: '0.6rem 0.85rem', borderRadius: 8, background: 'rgba(20,66,52,0.06)' }}>

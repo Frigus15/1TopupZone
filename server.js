@@ -27,6 +27,7 @@ if (fs.existsSync(envPath)) {
 
 const db = require('./data/db');
 const cryptoVerifier = require('./services/cryptoVerifier');
+const smileOne = require('./services/smileOne');
 
 function getConfiguredCryptoNetworks(settings = {}) {
   const addrs = settings.deposit_addresses || {};
@@ -190,6 +191,7 @@ function sanitizeGameForCustomer(game) {
   }
   delete obj.topixGameCode;
   delete obj.apiProvider;
+  delete obj.smileRegion;
   delete obj._id;
   delete obj.__v;
   return obj;
@@ -1116,16 +1118,56 @@ app.post('/api/admin/orders/:orderId/retry', requireAdminAuth, async (req, res) 
 
   const newRef = generateTopixReference();
   const game = await db.getGame(order.gameId);
+  const provider = String((game && game.apiProvider) || 'topix').trim().toLowerCase();
   const pack = game && game.packages ? game.packages.find(p => p.name === order.packageTitle) : null;
   const denom = pack ? (pack.denom || String(pack.amount)) : '86';
-  const topixGameCode = (game && game.topixGameCode) || TOPIX_GAME_MAP[order.gameId] || order.gameId;
+  const providerGameCode = (game && game.topixGameCode) || (provider === 'smileone' ? order.gameId : (TOPIX_GAME_MAP[order.gameId] || order.gameId));
 
   const steps = order.deliverySteps || [];
+
+  if (provider === 'smileone') {
+    if (!smileOne.isConfigured()) {
+      return res.status(503).json({ success: false, error: 'Smile.One API credentials are not configured for live retry.' });
+    }
+    try {
+      const smileRegion = smileOne.normalizeRegion(game && game.smileRegion) || 'br';
+      const smileRes = await smileOne.createOrder({
+        product: providerGameCode,
+        productid: denom,
+        userid: order.playerId,
+        zoneid: order.zoneId || '',
+        region: smileRegion
+      });
+
+      await db.logTopixEvent('admin_retry_smileone', { orderId: order.orderId, product: providerGameCode, productid: denom }, smileRes);
+
+      if (smileRes && smileRes.ok) {
+        steps.push({
+          step: `Admin Retry Dispatch: Completed via Fulfillment Partner (ID ${smileRes.orderId})`,
+          status: 'done',
+          timestamp: new Date().toLocaleTimeString()
+        });
+
+        const updated = await db.updateOrder(order.orderId, {
+          reference: newRef,
+          topixOrderId: smileRes.orderId,
+          status: 'Completed',
+          topixStatus: 'successful',
+          deliverySteps: steps
+        });
+
+        return res.json({ success: true, message: 'Order re-dispatched via Smile.One successfully', order: updated });
+      }
+      return res.status(400).json({ success: false, error: smileRes.message || 'Smile.One retry failed' });
+    } catch (e) {
+      return res.status(500).json({ success: false, error: `Smile.One network error: ${e.message}` });
+    }
+  }
 
   if (TOPIX_CONFIG.apiKey) {
     try {
       const topixRes = await topix.submitOrder({
-        game: topixGameCode,
+        game: providerGameCode,
         userid: order.playerId,
         serverid: order.zoneId || undefined,
         charname: order.ign || undefined,
@@ -1682,7 +1724,7 @@ async function fetchTopixGameRequirements(gameCode, forceRefresh = false) {
 app.post('/api/admin/games', requireAdminAuth, async (req, res) => {
   try {
     const {
-      name, category, isTrending, apiProvider, publisher, type, badge, requiresZone, topixGameCode,
+      name, category, isTrending, apiProvider, smileRegion, publisher, type, badge, requiresZone, topixGameCode,
       image, coverArt, currencyName, packages, requiredFields, inputSchema,
       isVoucher, requiresCharname, fieldNotes
     } = req.body;
@@ -1694,13 +1736,14 @@ app.post('/api/admin/games', requireAdminAuth, async (req, res) => {
       return res.status(400).json({ success: false, error: 'Valid Product Slug/ID is required' });
     }
 
+    const normalizedProvider = String(apiProvider || 'topix').trim().toLowerCase() === 'smileone' ? 'smileone' : 'topix';
     const resolvedTopixCode = (topixGameCode && topixGameCode.trim())
       ? topixGameCode.trim()
-      : inferDefaultTopixCode(cleanId, name);
+      : (normalizedProvider === 'smileone' ? cleanId : inferDefaultTopixCode(cleanId, name));
 
     let reqMeta = null;
     const hasCustomSchema = Array.isArray(inputSchema) && (inputSchema.length > 0 || isVoucher === true);
-    if (!hasCustomSchema && resolvedTopixCode && TOPIX_CONFIG.apiKey && req.body.autoFetchRequirements !== false) {
+    if (normalizedProvider !== 'smileone' && !hasCustomSchema && resolvedTopixCode && TOPIX_CONFIG.apiKey && req.body.autoFetchRequirements !== false) {
       const liveReq = await fetchTopixGameRequirements(resolvedTopixCode);
       if (liveReq && liveReq.found) reqMeta = liveReq;
     }
@@ -1711,6 +1754,7 @@ app.post('/api/admin/games', requireAdminAuth, async (req, res) => {
       category: String(category || '').trim() || 'Games',
       isTrending: Boolean(isTrending),
       apiProvider: String(apiProvider || 'topix').trim().toLowerCase() || 'topix',
+      smileRegion: smileOne.normalizeRegion(smileRegion) || 'br',
       publisher: publisher || 'Official Publisher',
       type: reqMeta ? reqMeta.flowType : (type || 'Player ID Top-Up'),
       badge: badge || 'Popular',
@@ -1764,6 +1808,7 @@ app.post('/api/admin/games/sync-requirements', requireAdminAuth, async (req, res
     const results = [];
 
     for (const g of targets) {
+      if (String(g.apiProvider || 'topix').toLowerCase() === 'smileone') continue;
       const code = g.topixGameCode || inferDefaultTopixCode(g.id, g.name);
       if (!code) continue;
       const reqMeta = await fetchTopixGameRequirements(code, true);
@@ -1807,9 +1852,11 @@ app.put('/api/admin/games/:id', requireAdminAuth, async (req, res) => {
     const patch = { ...req.body };
     if (patch.isTrending !== undefined) patch.isTrending = Boolean(patch.isTrending);
     if (patch.category !== undefined) patch.category = String(patch.category || '').trim() || 'Games';
-    if (patch.apiProvider !== undefined) patch.apiProvider = String(patch.apiProvider || 'topix').trim().toLowerCase() || 'topix';
+    if (patch.apiProvider !== undefined) patch.apiProvider = String(patch.apiProvider || 'topix').trim().toLowerCase() === 'smileone' ? 'smileone' : 'topix';
+    if (patch.smileRegion !== undefined) patch.smileRegion = smileOne.normalizeRegion(patch.smileRegion) || 'br';
+    const effectiveProvider = patch.apiProvider || String(existing.apiProvider || 'topix').toLowerCase();
     const code = patch.topixGameCode || existing.topixGameCode || inferDefaultTopixCode(gameId, patch.name || existing.name);
-    if (patch.fetchRequirements === true && code && TOPIX_CONFIG.apiKey) {
+    if (effectiveProvider !== 'smileone' && patch.fetchRequirements === true && code && TOPIX_CONFIG.apiKey) {
       const reqMeta = await fetchTopixGameRequirements(code, true);
       if (reqMeta && reqMeta.found) {
         patch.topixGameCode = code;
@@ -2304,6 +2351,7 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
   const codeToGames = new Map();
   for (const g of games) {
     if (!g || !g.id) continue;
+    if (String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone') continue;
     const cleanId = String(g.id).trim().toLowerCase();
     const topixCode = String(g.topixGameCode || TOPIX_GAME_MAP[cleanId] || cleanId).trim();
     if (!topixCode) continue;
@@ -3222,6 +3270,94 @@ async function handleVerifyPlayer(req, res) {
 
   const cleanPlayerId = String(playerId).trim();
   const cleanZoneId = zoneId ? String(zoneId).trim() : null;
+  const provider = String((game && game.apiProvider) || 'topix').trim().toLowerCase();
+
+  if (provider === 'smileone') {
+    const smileProduct = (game && game.topixGameCode) ? String(game.topixGameCode).trim() : gameId;
+    const smileRegion = smileOne.normalizeRegion(game && game.smileRegion) || 'br';
+    const fallbackProductId = (game && Array.isArray(game.packages) && game.packages[0])
+      ? String(game.packages[0].denom || game.packages[0].amount || '').trim()
+      : '';
+    const smileProductId = String((req.body && req.body.productid) || fallbackProductId || '').trim();
+    if (!smileOne.isConfigured()) {
+      return res.status(500).json({
+        success: false,
+        error: 'Publisher verification service not configured.'
+      });
+    }
+
+    const cacheKey = `smileone:${smileRegion}:${smileProduct}:${cleanPlayerId}:${cleanZoneId || ''}`;
+    const cachedPlayer = getCachedVerification(cacheKey);
+    if (cachedPlayer) {
+      return res.json({
+        success: true,
+        verified: true,
+        cached: true,
+        player: cachedPlayer,
+        data: cachedPlayer
+      });
+    }
+
+    try {
+      let smilePromise = verifyInFlight.get(cacheKey);
+      if (!smilePromise) {
+        console.log(`[SmileOne getrole] Validating ${smileProduct} (${smileRegion}) user ${cleanPlayerId} (zone: ${cleanZoneId || 'none'})...`);
+        smilePromise = smileOne.getRole({
+          product: smileProduct,
+          productid: smileProductId,
+          userid: cleanPlayerId,
+          zoneid: cleanZoneId || '',
+          region: smileRegion
+        }).finally(() => {
+          verifyInFlight.delete(cacheKey);
+        });
+        verifyInFlight.set(cacheKey, smilePromise);
+      }
+
+      const smileRes = await smilePromise;
+      db.logTopixEvent('smileone_getrole', { product: smileProduct, userid: cleanPlayerId, zoneid: cleanZoneId }, smileRes)
+        .catch(err => console.warn('[SmileOne log] non-blocking warning:', err.message));
+
+      if (smileRes && smileRes.ok && smileRes.username) {
+        const playerObj = {
+          gameId,
+          playerId: cleanPlayerId,
+          zoneId: cleanZoneId || smileRes.zone || 'Global Server',
+          ign: smileRes.username,
+          region: smileRes.zone || 'Official Publisher Server',
+          avatarUrl: `https://api.dicebear.com/7.x/bottts/svg?seed=${cleanPlayerId}`,
+          verifiedAt: new Date().toISOString()
+        };
+        setCachedVerification(cacheKey, playerObj);
+        return res.json({
+          success: true,
+          verified: true,
+          player: playerObj,
+          data: playerObj
+        });
+      }
+
+      if (smileRes && (smileRes.status === 504 || smileRes.status === '504')) {
+        return res.status(504).json({
+          success: false,
+          error: 'Publisher verification gateway timed out. Please try again.'
+        });
+      }
+
+      return res.status(404).json({
+        success: false,
+        error: (smileRes && smileRes.message && !/smile|api|sign/i.test(smileRes.message))
+          ? smileRes.message
+          : 'Player ID / User ID not found on official publisher server. Please verify your in-game details.'
+      });
+    } catch (apiErr) {
+      console.error('[SmileOne getrole] Network / Gateway Error:', apiErr.message);
+      return res.status(502).json({
+        success: false,
+        error: 'Publisher verification gateway temporarily unavailable. Please verify your details and try again.'
+      });
+    }
+  }
 
   // Real In-Game ID Verification via Topix Reseller API
   const topixGameCode = (game && game.topixGameCode) || TOPIX_GAME_MAP[gameId] || gameId;
@@ -3232,7 +3368,7 @@ async function handleVerifyPlayer(req, res) {
     });
   }
 
-  const cacheKey = `${topixGameCode}:${cleanPlayerId}:${cleanZoneId || ''}`;
+  const cacheKey = `topix:${topixGameCode}:${cleanPlayerId}:${cleanZoneId || ''}`;
   const cachedPlayer = getCachedVerification(cacheKey);
   if (cachedPlayer) {
     return res.json({
@@ -3575,7 +3711,8 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
 
     const newOrderId = generate1TopupZoneOrderId();
     const reference = newOrderId;
-    const topixGameCode = game.topixGameCode || TOPIX_GAME_MAP[game.id] || game.id;
+    const provider = String(game.apiProvider || 'topix').trim().toLowerCase();
+    const topixGameCode = game.topixGameCode || (provider === 'smileone' ? game.id : (TOPIX_GAME_MAP[game.id] || game.id));
     const denom = pack.denom || String(pack.amount);
 
     let topixOrderId = null;
@@ -3584,7 +3721,45 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
     let apiLatency = '0.9s';
     let dispatchErrorMsg = null;
 
-    if (TOPIX_CONFIG.apiKey) {
+    if (provider === 'smileone') {
+      if (smileOne.isConfigured()) {
+        try {
+          const startTime = Date.now();
+          const smileRegion = smileOne.normalizeRegion(game.smileRegion) || 'br';
+          console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, product: ${topixGameCode} (${smileRegion}), productid: ${denom}...`);
+          const smileRes = await smileOne.createOrder({
+            product: topixGameCode,
+            productid: denom,
+            userid: isVoucher ? '' : effectivePlayerId,
+            zoneid: (!isVoucher && effectiveZoneId) ? effectiveZoneId : '',
+            region: smileRegion
+          });
+
+          apiLatency = `${((Date.now() - startTime) / 1000).toFixed(1)}s`;
+          await db.logTopixEvent('smileone_createorder', { reference, product: topixGameCode, productid: denom, userid: playerId }, smileRes);
+
+          if (smileRes && smileRes.ok && smileRes.orderId) {
+            topixOrderId = smileRes.orderId;
+            orderStatus = 'Completed';
+            topixStatus = 'successful';
+          } else {
+            const rawErr = String((smileRes && smileRes.message) || '').trim();
+            dispatchErrorMsg = (rawErr && !/smile|uid|sign/i.test(rawErr))
+              ? rawErr
+              : 'Automated fulfillment gateway rejected dispatch.';
+          }
+        } catch (dispatchErr) {
+          console.error('[Wholesale Gateway] Exception:', dispatchErr.message);
+          dispatchErrorMsg = 'Automated fulfillment gateway unreachable.';
+        }
+      } else if (process.env.ALLOW_DEMO_MODE === 'true' && !IS_PRODUCTION) {
+        topixOrderId = `DEMO${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
+        orderStatus = 'Completed';
+        topixStatus = 'successful';
+      } else {
+        dispatchErrorMsg = 'Top-up fulfillment gateway is not configured on this server.';
+      }
+    } else if (TOPIX_CONFIG.apiKey) {
       try {
         const startTime = Date.now();
         console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, game: ${topixGameCode}, denom: ${denom}...`);
@@ -4484,6 +4659,95 @@ app.get('/api/topix/denominations/:game', requireAdminAuth, async (req, res) => 
   try {
     const data = await topix.getPricelist(topixGame);
     res.json({ success: true, denominations: data, currency: 'USD' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== SMILE.ONE SPECIFIC ADMIN ENDPOINTS (PROTECTED) ====================
+
+app.get('/api/admin/smileone/status', requireAdminAuth, (req, res) => {
+  const summary = smileOne.getConfigSummary();
+  res.json({
+    success: true,
+    provider: 'Smile.One Reseller API',
+    ...summary
+  });
+});
+
+app.get('/api/admin/smileone/balance', requireAdminAuth, async (req, res) => {
+  if (!smileOne.isConfigured()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Smile.One credentials (SMILEONE_UID, SMILEONE_EMAIL, SMILEONE_KEY) are not configured in .env'
+    });
+  }
+  try {
+    const product = req.query.product ? String(req.query.product).trim() : undefined;
+    const region = smileOne.normalizeRegion(req.query.region) || 'br';
+    const data = await smileOne.queryPoints({ product, region });
+    if (!data.ok) {
+      return res.status(400).json({ success: false, error: data.message, region, raw: data.raw });
+    }
+    res.json({ success: true, region, balance: data.balance, message: data.message, raw: data.raw });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/smileone/products', requireAdminAuth, async (req, res) => {
+  if (!smileOne.isConfigured()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Smile.One credentials (SMILEONE_UID, SMILEONE_EMAIL, SMILEONE_KEY) are not configured in .env'
+    });
+  }
+  try {
+    const product = String(req.body?.product || 'mobilelegends').trim();
+    const region = smileOne.normalizeRegion(req.body?.region) || 'br';
+    const data = await smileOne.getProductList({ product, region });
+    if (!data.ok) {
+      return res.status(400).json({ success: false, error: data.message, product, region, raw: data.raw });
+    }
+    res.json({
+      success: true,
+      region,
+      product: data.product,
+      products: data.products,
+      raw: data.raw
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/smileone/verify-id', requireAdminAuth, async (req, res) => {
+  if (!smileOne.isConfigured()) {
+    return res.status(400).json({
+      success: false,
+      error: 'Smile.One credentials (SMILEONE_UID, SMILEONE_EMAIL, SMILEONE_KEY) are not configured in .env'
+    });
+  }
+  try {
+    const product = String(req.body?.product || 'mobilelegends').trim();
+    const productid = String(req.body?.productid || '').trim();
+    const region = smileOne.normalizeRegion(req.body?.region) || 'br';
+    const userid = String(req.body?.userid || '').trim();
+    const zoneid = String(req.body?.zoneid || '').trim();
+    if (!userid) {
+      return res.status(400).json({ success: false, error: 'userid is required' });
+    }
+    const result = await smileOne.getRole({ product, productid, userid, zoneid, region });
+    if (!result.ok) {
+      return res.status(404).json({ success: false, error: result.message || 'Player not found', region, raw: result.raw });
+    }
+    res.json({
+      success: true,
+      region,
+      username: result.username,
+      zone: result.zone,
+      raw: result.raw
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
