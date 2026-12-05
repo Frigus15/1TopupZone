@@ -458,6 +458,19 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
         if (i !== idx) return row;
         const next = { ...row, [field]: val };
         const isSmile = prodForm.apiProvider === 'smileone';
+  const chartItems = pkgRows.map((row, idx) => {
+    const rateVal = isSmile
+      ? Number(row.coinRate !== '' && row.coinRate !== null && row.coinRate !== undefined ? row.coinRate : row.rawPrice) || 0
+      : Number(row.rawPrice) || 0;
+    return {
+      key: `${row.id || row.denom || idx}-${idx}`,
+      productId: String(row.denom || row.id || `#${idx + 1}`).trim(),
+      productName: String(row.name || '').trim() || `Pack #${idx + 1}`,
+      rate: rateVal,
+      usdtCost: Number(row.rawPrice) || 0,
+    };
+  });
+  const maxChartRate = Math.max(0.0001, ...chartItems.map((c) => c.rate));
         const scRate = Number(smileCoinRate) || 0;
         const cPct = Number(customerProfitPct);
         const rPct = Number(resellerProfitPct);
@@ -493,6 +506,19 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
   }
 
   const isSmile = prodForm.apiProvider === 'smileone';
+  const chartItems = pkgRows.map((row, idx) => {
+    const rateVal = isSmile
+      ? Number(row.coinRate !== '' && row.coinRate !== null && row.coinRate !== undefined ? row.coinRate : row.rawPrice) || 0
+      : Number(row.rawPrice) || 0;
+    return {
+      key: `${row.id || row.denom || idx}-${idx}`,
+      productId: String(row.denom || row.id || `#${idx + 1}`).trim(),
+      productName: String(row.name || '').trim() || `Pack #${idx + 1}`,
+      rate: rateVal,
+      usdtCost: Number(row.rawPrice) || 0,
+    };
+  });
+  const maxChartRate = Math.max(0.0001, ...chartItems.map((c) => c.rate));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -931,6 +957,123 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
               </tbody>
             </table>
           </div>
+
+          {chartItems.length > 0 && (
+            <div
+              style={{
+                marginTop: 8,
+                padding: '1rem 1.1rem',
+                borderRadius: 12,
+                background: 'rgba(20,66,52,0.03)',
+                border: '1px solid rgba(20,66,52,0.12)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.7rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <strong style={{ color: 'var(--forest-green)', fontSize: '0.92rem' }}>
+                    📊 Product Rate Chart ({chartItems.length} Packs)
+                  </strong>
+                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                    Showing Product ID, Product Name, and {isSmile ? 'Product Rate (Smile Coins)' : 'Product Rate (Base Cost USDT)'}
+                  </div>
+                </div>
+                <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                  Peak: {maxChartRate.toFixed(isSmile ? 2 : 4).replace(/\.?0+$/, '')} {isSmile ? 'SC' : 'USDT'}
+                </span>
+              </div>
+
+              <div style={{ overflowX: 'auto' }}>
+                <div
+                  style={{
+                    minWidth: 460,
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(84px, auto) minmax(130px, 1.3fr) minmax(120px, 2fr) minmax(95px, auto)',
+                    gap: '0.45rem 0.75rem',
+                    alignItems: 'center',
+                    fontSize: '0.78rem',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase' }}>Product ID</div>
+                  <div style={{ fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase' }}>Product Name</div>
+                  <div style={{ fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase' }}>Rate Bar</div>
+                  <div style={{ fontWeight: 700, color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', textAlign: 'right' }}>
+                    Product Rate
+                  </div>
+
+                  {chartItems.map((item) => {
+                    const pct = item.rate > 0 ? Math.max(4, Math.min(100, (item.rate / maxChartRate) * 100)) : 2;
+                    const rateLabel = isSmile
+                      ? `${Number(item.rate.toFixed(4))} SC`
+                      : `$${Number(item.rate.toFixed(4))}`;
+                    return (
+                      <div key={item.key} style={{ display: 'contents' }}>
+                        <div>
+                          <span
+                            className="mono"
+                            style={{
+                              display: 'inline-block',
+                              padding: '2px 7px',
+                              borderRadius: 6,
+                              fontSize: '0.72rem',
+                              fontWeight: 600,
+                              background: 'rgba(20,66,52,0.08)',
+                              color: 'var(--forest-green)',
+                            }}
+                          >
+                            {item.productId}
+                          </span>
+                        </div>
+                        <div
+                          title={item.productName}
+                          style={{
+                            fontWeight: 600,
+                            color: 'var(--text-dark, #1f2937)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {item.productName}
+                        </div>
+                        <div
+                          style={{
+                            height: 12,
+                            borderRadius: 999,
+                            background: 'rgba(20,66,52,0.09)',
+                            overflow: 'hidden',
+                            position: 'relative',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${pct}%`,
+                              height: '100%',
+                              borderRadius: 999,
+                              background: isSmile
+                                ? 'linear-gradient(90deg, #144234 0%, #e11d74 100%)'
+                                : 'linear-gradient(90deg, #144234 0%, #10b981 100%)',
+                              transition: 'width 0.25s ease',
+                            }}
+                          />
+                        </div>
+                        <div className="mono" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--forest-green)' }}>
+                          {rateLabel}
+                          {isSmile && Number(smileCoinRate) > 0 && item.usdtCost > 0 && (
+                            <span style={{ display: 'block', fontSize: '0.67rem', fontWeight: 500, color: 'var(--text-muted)' }}>
+                              ${Number(item.usdtCost.toFixed(4))}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: 8 }}>
             <button type="button" className="neu-btn" onClick={onBack}>Cancel</button>
