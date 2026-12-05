@@ -59,6 +59,11 @@ export default function AdminPage() {
     setCheckingAuth(false);
   }, []);
 
+  const handleEditorBack = useCallback(() => {
+    setActiveTab('products');
+    navigate('/admin');
+  }, [navigate]);
+
   const loadTelemetry = useCallback(
     async (manual = false) => {
       try {
@@ -86,6 +91,12 @@ export default function AdminPage() {
       // Handled via unauthorized
     }
   }, [handleUnauthorized, loadTelemetry]);
+
+  const handleEditorSaved = useCallback(() => {
+    loadOverview();
+    setActiveTab('products');
+    navigate('/admin');
+  }, [loadOverview, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -269,15 +280,8 @@ export default function AdminPage() {
                 mode={isNewProductRoute ? 'create' : 'edit'}
                 gameId={editingGameId}
                 onUnauthorized={handleUnauthorized}
-                onBack={() => {
-                  setActiveTab('products');
-                  navigate('/admin');
-                }}
-                onSaved={() => {
-                  loadOverview();
-                  setActiveTab('products');
-                  navigate('/admin');
-                }}
+                onBack={handleEditorBack}
+                onSaved={handleEditorSaved}
               />
             ) : (
             <>

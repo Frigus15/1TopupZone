@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
@@ -107,6 +107,11 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
     []
   );
 
+  const onBackRef = useRef(onBack);
+  useEffect(() => {
+    onBackRef.current = onBack;
+  }, [onBack]);
+
   useEffect(() => {
     let cancelled = false;
     async function init() {
@@ -138,7 +143,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
           const found = all.find((x) => String(x.id).toLowerCase() === String(gameId).toLowerCase());
           if (!found) {
             showToast(`Product "${gameId}" not found`, 'error');
-            onBack?.();
+            onBackRef.current?.();
             return;
           }
 
@@ -235,7 +240,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
     return () => {
       cancelled = true;
     };
-  }, [isEdit, gameId, onUnauthorized, showToast, onBack, computeRowPricing]);
+  }, [isEdit, gameId, onUnauthorized, showToast, computeRowPricing]);
 
   function recalculateAllRows(nextProvider = prodForm.apiProvider, nextScRate = smileCoinRate, nextCustPct = customerProfitPct, nextResPct = resellerProfitPct) {
     setPkgRows((rows) => rows.map((row) => computeRowPricing(row, nextProvider, nextScRate, nextCustPct, nextResPct)));
@@ -352,9 +357,10 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
         showToast(msg, 'pink');
       } else {
         const rawErr = res?.error || res?.message || `No packs returned for "${clean}" (${targetRegion.toUpperCase()})`;
-        const errMsg = `${rawErr} [code=${clean}, region=${targetRegion}]`;
+        const rawInfo = res?.raw ? ` • ${typeof res.raw === 'string' ? res.raw.slice(0, 140) : JSON.stringify(res.raw).slice(0, 140)}` : '';
+        const errMsg = `${rawErr} [code=${clean}, region=${targetRegion}]${rawInfo}`;
         setSmileFetchStatus({ ok: false, text: errMsg });
-        showToast(rawErr, 'error');
+        showToast(`${rawErr} (${clean}/${targetRegion})`, 'error');
       }
     } catch (err) {
       const errMsg = err?.message || 'Failed to fetch Smile.One product list';
@@ -625,6 +631,22 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                       {code}
                     </button>
                   ))}
+                </div>
+              )}
+              {isSmile && smileFetchStatus && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    padding: '0.5rem 0.7rem',
+                    borderRadius: 8,
+                    wordBreak: 'break-word',
+                    background: smileFetchStatus.ok === false ? 'rgba(220,38,38,0.08)' : 'rgba(5,150,105,0.08)',
+                    color: smileFetchStatus.ok === false ? '#DC2626' : '#059669',
+                  }}
+                >
+                  {smileFetchStatus.text}
                 </div>
               )}
             </div>

@@ -212,13 +212,17 @@ async function getProductList({ product = 'mobilelegends', region } = {}) {
   const ok = isSmileOk(res);
   const rawCandidate =
     res?.data?.product ??
+    res?.data?.products ??
+    res?.data?.list ??
+    res?.data?.lists ??
+    res?.data?.items ??
     res?.product_list ??
     res?.product ??
     res?.data ??
     [];
   const list = Array.isArray(rawCandidate)
     ? rawCandidate
-    : (rawCandidate && typeof rawCandidate === 'object' ? Object.values(rawCandidate).filter((x) => x && typeof x === 'object') : []);
+    : (rawCandidate && typeof rawCandidate === 'object' ? Object.values(rawCandidate).filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
   return {
     ok,
     region: normalizeRegion(region) || 'default',
