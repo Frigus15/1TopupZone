@@ -746,39 +746,80 @@
 @media (max-width: 1024px) {
   .app-layout {
     grid-template-columns: 1fr;
-    padding: 1rem 0.75rem 0;
+    padding: 1.15rem 1rem 0;
+    gap: 1.35rem;
   }
   .left-panel {
     display: none;
   }
+  .center-stage {
+    gap: 1.45rem;
+  }
+  .hero-carousel,
+  .hero-slides {
+    min-height: 215px;
+    height: auto;
+  }
   .hero-slide {
-    padding: 1.4rem;
+    position: relative;
+    display: none;
+    min-height: 225px;
+    padding: 1.5rem 1.35rem 2.85rem;
+  }
+  .hero-slide.active {
+    display: flex;
   }
   .hero-content h2 {
-    font-size: 1.3rem;
+    font-size: 1.32rem;
+    line-height: 1.25;
   }
 }
 
 @media (max-width: 600px) {
+  .games-section {
+    gap: 1.35rem;
+  }
+  .games-search-header {
+    padding: 0.75rem 0.85rem;
+  }
+  .category-filter-bar {
+    gap: 0.55rem;
+  }
+  .cat-pill-btn {
+    padding: 0.5rem 0.95rem;
+    font-size: 0.82rem;
+  }
+  .catalog-sections-stack {
+    gap: 2rem;
+  }
+  .catalog-section-block {
+    gap: 1rem;
+  }
   .game-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.5rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.9rem;
   }
   .card-instant-tag {
-    display: none;
+    font-size: 0.62rem;
+    padding: 2px 7px;
   }
   .card-body {
-    padding: 0.45rem;
+    padding: 0.78rem 0.85rem;
+    gap: 0.3rem;
   }
   .card-publisher {
-    font-size: 0.56rem;
+    font-size: 0.68rem;
   }
   .card-title {
-    font-size: 0.73rem;
-    min-height: 1.85rem;
+    font-size: 0.86rem;
+    line-height: 1.3;
+    min-height: 2.25rem;
+  }
+  .card-footer {
+    padding-top: 0.55rem;
   }
   .buy-pill-btn {
-    padding: 4px;
-    font-size: 0.65rem;
+    padding: 7px 10px;
+    font-size: 0.75rem;
   }
 }

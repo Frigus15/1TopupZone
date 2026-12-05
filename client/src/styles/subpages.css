@@ -301,16 +301,44 @@
 }
 
 @media (max-width: 600px) {
+  .product-hero {
+    padding: 1.2rem 1.1rem;
+    gap: 0.85rem;
+  }
+  .product-hero-top {
+    gap: 1rem;
+  }
   .product-cover-img {
-    width: 68px;
-    height: 68px;
+    width: 76px;
+    height: 76px;
   }
   .product-hero-top h1 {
-    font-size: 1.2rem;
+    font-size: 1.24rem;
+  }
+  .pack-grid-page {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.78rem;
+  }
+  .pack-tile {
+    padding: 0.95rem 0.85rem;
+    gap: 0.4rem;
+  }
+  .order-row-card {
+    padding: 1rem 1.05rem;
+    gap: 0.85rem;
+  }
+  .crypto-intent-box {
+    padding: 1.05rem 0.95rem;
+    gap: 1rem;
+  }
+  .crypto-qr-layout {
+    justify-content: center;
+    gap: 1.05rem;
   }
   .sticky-payment-dock {
-    margin: 0 -1.25rem;
-    padding: 0.9rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    margin: 0 -1rem;
+    padding: 1rem 1rem calc(1.1rem + env(safe-area-inset-bottom));
+    gap: 0.85rem;
   }
 }
 

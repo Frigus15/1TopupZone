@@ -825,12 +825,12 @@
 
 @media (max-width: 640px) {
   .dash-shell {
-    padding: 0 0.85rem;
-    gap: 1rem;
+    padding: 0 1rem;
+    gap: 1.25rem;
   }
   .dash-greeting-panel,
   .role-facecard {
-    padding: 1.25rem;
+    padding: 1.35rem 1.2rem;
   }
   .facecard-medal-lockup {
     gap: 0.65rem;
