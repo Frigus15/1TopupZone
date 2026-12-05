@@ -597,8 +597,8 @@ app.post('/webhook/topix', express.raw({ type: 'application/json' }), async (req
 });
 
 // Standard JSON body parsing for remaining endpoints
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.use(express.json({ limit: '4mb' }));
+app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 
 const CLIENT_DIST_DIR = path.join(__dirname, 'client', 'dist');
 const CLIENT_INDEX_HTML = path.join(CLIENT_DIST_DIR, 'index.html');

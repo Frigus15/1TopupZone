@@ -28,6 +28,49 @@ function calcUsdt(baseUsdt, pct) {
   return Math.max(0.01, Number((b * (1 + m / 100)).toFixed(2)));
 }
 
+/**
+ * Reads a user-picked image file and resizes it on an offscreen canvas so uploaded logos
+ * stay lightweight for database storage while preserving PNG/WebP transparency.
+ */
+function readImageAsDataUrl(file, maxDim = 600) {
+  return new Promise((resolve, reject) => {
+    if (!file || !String(file.type || '').startsWith('image/')) {
+      return reject(new Error('Please select a valid image file (PNG, JPG, WebP, SVG).'));
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      return reject(new Error('Image file must be under 8 MB.'));
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      if (file.type === 'image/svg+xml' || (file.type === 'image/png' && file.size <= 220 * 1024)) {
+        return resolve(rawUrl);
+      }
+      const img = new Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        const w = img.naturalWidth || maxDim;
+        const h = img.naturalHeight || maxDim;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(rawUrl);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const outMime = file.type === 'image/png' || file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+        const outUrl = canvas.toDataURL(outMime, 0.86);
+        resolve(outUrl.length < rawUrl.length ? outUrl : rawUrl);
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function AdminProductEditorPage({ mode = 'create', gameId = '', onUnauthorized, onBack, onSaved }) {
   const { showToast } = useToast();
   const location = useLocation();
@@ -47,6 +90,23 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
   const [reqMeta, setReqMeta] = useState(null);
   const [smileFetchStatus, setSmileFetchStatus] = useState(null);
   const [fetchingSmilePacks, setFetchingSmilePacks] = useState(false);
+  const [uploadingImageField, setUploadingImageField] = useState('');
+
+  async function handleLogoFileChange(field, e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingImageField(field);
+    try {
+      const dataUrl = await readImageAsDataUrl(file, field === 'coverArt' ? 1200 : 600);
+      setProdForm((p) => ({ ...p, [field]: dataUrl }));
+      showToast(`${field === 'coverArt' ? 'Cover art' : 'Card logo'} uploaded!`, 'pink');
+    } catch (err) {
+      showToast(err?.message || 'Failed to upload image', 'error');
+    } finally {
+      setUploadingImageField('');
+    }
+  }
 
   const [prodForm, setProdForm] = useState({
     id: '',
@@ -701,14 +761,63 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
               <label>Currency Name</label>
               <input className="subpage-input" value={prodForm.currencyName} onChange={(e) => setProdForm({ ...prodForm, currencyName: e.target.value })} />
             </div>
-            <div>
-              <label>Card Image URL</label>
-              <input className="subpage-input" value={prodForm.image} onChange={(e) => setProdForm({ ...prodForm, image: e.target.value })} required />
-            </div>
-            <div>
-              <label>Cover Art URL (Optional)</label>
-              <input className="subpage-input" value={prodForm.coverArt} onChange={(e) => setProdForm({ ...prodForm, coverArt: e.target.value })} />
-            </div>
+            {[
+              {
+                field: 'image',
+                label: 'Card Image URL or Upload Logo',
+                alt: 'Card logo preview',
+                placeholder: 'Paste image link or upload logo...',
+                required: true,
+              },
+              {
+                field: 'coverArt',
+                label: 'Cover Art URL or Upload (Optional)',
+                alt: 'Cover preview',
+                placeholder: 'Paste cover link or upload...',
+                required: false,
+              },
+            ].map((media) => (
+              <div key={media.field}>
+                <label>{media.label}</label>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  {prodForm[media.field] && (
+                    <img
+                      src={prodForm[media.field]}
+                      alt={media.alt}
+                      style={{
+                        width: 38,
+                        height: 38,
+                        objectFit: 'cover',
+                        borderRadius: 8,
+                        border: '1px solid rgba(20,66,52,0.16)',
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <input
+                    className="subpage-input"
+                    style={{ flex: 1 }}
+                    placeholder={media.placeholder}
+                    value={prodForm[media.field]}
+                    onChange={(e) => setProdForm({ ...prodForm, [media.field]: e.target.value })}
+                    required={media.required}
+                  />
+                  <label
+                    className="action-btn-sm"
+                    style={{ cursor: 'pointer', margin: 0, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  >
+                    {uploadingImageField === media.field ? '⏳...' : '📤 Upload'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      disabled={uploadingImageField === media.field}
+                      onChange={(e) => handleLogoFileChange(media.field, e)}
+                    />
+                  </label>
+                </div>
+              </div>
+            ))}
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', paddingTop: 18 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
