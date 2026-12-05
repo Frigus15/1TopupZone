@@ -414,6 +414,10 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
         };
       });
 
+    if (cleanPkgs.length === 0) {
+      return showToast('Add at least one package with a Title before saving', 'error');
+    }
+
     const topixCode = prodForm.topixGameCode.trim() || (isSmileOne ? slug : null);
     const reqMatch = !isSmileOne && reqMeta && topixCode && reqMeta.topixCode?.toLowerCase() === topixCode.toLowerCase();
     const payload = {
@@ -757,7 +761,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input
                       type="number"
-                      step="0.0001"
+                      step="any"
                       min="0"
                       className="subpage-input"
                       placeholder="e.g. 0.0200"
@@ -779,7 +783,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                 <label>Normal Customer Profit (%)</label>
                 <input
                   type="number"
-                  step="0.1"
+                  step="any"
                   min="0"
                   className="subpage-input"
                   value={customerProfitPct}
@@ -795,7 +799,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                 <label>Reseller Profit (%)</label>
                 <input
                   type="number"
-                  step="0.1"
+                  step="any"
                   min="0"
                   className="subpage-input"
                   value={resellerProfitPct}
@@ -897,6 +901,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                     <td style={{ width: 88 }}>
                       <input
                         type="number"
+                        step="any"
                         className="subpage-input"
                         value={row.amount}
                         onChange={(e) => handleRowChange(idx, 'amount', e.target.value)}
@@ -906,7 +911,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                       <td style={{ minWidth: 120 }}>
                         <input
                           type="number"
-                          step="0.0001"
+                          step="any"
                           min="0"
                           className="subpage-input"
                           placeholder="Smile Coins"
@@ -918,7 +923,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                     <td style={{ minWidth: 115 }}>
                       <input
                         type="number"
-                        step="0.0001"
+                        step="any"
                         className="subpage-input"
                         value={row.rawPrice}
                         onChange={(e) => handleRowChange(idx, 'rawPrice', e.target.value)}
@@ -927,7 +932,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                     <td style={{ minWidth: 115 }}>
                       <input
                         type="number"
-                        step="0.01"
+                        step="any"
                         className="subpage-input"
                         value={row.price}
                         onChange={(e) => handleRowChange(idx, 'price', e.target.value)}
@@ -936,7 +941,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                     <td style={{ minWidth: 115 }}>
                       <input
                         type="number"
-                        step="0.01"
+                        step="any"
                         className="subpage-input"
                         value={row.resellerPrice ?? row.price}
                         onChange={(e) => handleRowChange(idx, 'resellerPrice', e.target.value)}
