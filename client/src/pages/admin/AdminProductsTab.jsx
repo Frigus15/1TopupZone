@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
 
@@ -39,6 +40,7 @@ function getGameCurrencyInfo(code, gameName) {
 
 export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   const { showToast } = useToast();
+  const navigate = useNavigate();
 
   const [products, setProducts] = useState([]);
   const [customCategories, setCustomCategories] = useState([]);
@@ -47,34 +49,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   const [loading, setLoading] = useState(true);
   const [syncingReqs, setSyncingReqs] = useState(false);
 
-  // Add/Edit Product Modal
-  const [productModalOpen, setProductModalOpen] = useState(false);
-  const [editMode, setEditMode] = useState('create');
-  const [originalId, setOriginalId] = useState('');
-  const [prodForm, setProdForm] = useState({
-    id: '',
-    name: '',
-    category: 'Games',
-    isTrending: false,
-    apiProvider: 'topix',
-    smileRegion: 'br',
-    publisher: 'Official Publisher',
-    type: 'Player ID Top-Up',
-    topixGameCode: '',
-    currencyName: 'Diamonds 💎',
-    badge: 'Popular',
-    requiresZone: false,
-    image: '',
-    coverArt: '',
-  });
-  const [pkgRows, setPkgRows] = useState([]);
-  const [reqMeta, setReqMeta] = useState(null);
-  const [smileFetchStatus, setSmileFetchStatus] = useState(null);
-  const [fetchingSmilePacks, setFetchingSmilePacks] = useState(false);
-
   // Add Package Modal
   const [addPkgGame, setAddPkgGame] = useState(null);
-  const [newPkg, setNewPkg] = useState({ name: '', denom: '', amount: '', rawPrice: '', price: '', discount: '' });
+  const [newPkg, setNewPkg] = useState({ name: '', denom: '', amount: '', rawPrice: '', price: '', resellerPrice: '', discount: '' });
 
   // Edit Package Modal
   const [editPkgTarget, setEditPkgTarget] = useState(null);
@@ -83,8 +60,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     denom: '',
     amount: '',
     rawPrice: '',
-    profitPercent: '15',
+    profitPercent: '1.5',
     price: '',
+    resellerPrice: '',
     discount: '',
   });
 
@@ -276,203 +254,11 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
   }
 
   function openCreateProduct() {
-    setEditMode('create');
-    setOriginalId('');
-    setReqMeta(null);
-    setSmileFetchStatus(null);
-    setProdForm({
-      id: '',
-      name: '',
-      category: 'Games',
-      isTrending: false,
-      apiProvider: 'topix',
-      smileRegion: 'br',
-      publisher: 'Official Publisher',
-      type: 'Player ID Top-Up',
-      topixGameCode: '',
-      currencyName: 'Diamonds 💎',
-      badge: 'Popular',
-      requiresZone: false,
-      image: 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80',
-      coverArt: 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80',
-    });
-    setPkgRows([
-      { name: 'Small Pack', denom: '100', amount: 100, rawPrice: 0.99, price: 0.99, profitPercent: 0 },
-      { name: 'Medium Pack', denom: '300', amount: 300, rawPrice: 2.75, price: 2.75, profitPercent: 0 },
-    ]);
-    setProductModalOpen(true);
+    navigate('/admin/products/new');
   }
 
   function openEditProduct(g) {
-    setEditMode('edit');
-    setOriginalId(g.id);
-    setSmileFetchStatus(null);
-    setReqMeta({
-      topixCode: g.topixGameCode || g.id,
-      isVoucher: Boolean(g.isVoucher),
-      requiresZone: Boolean(g.requiresZone),
-      requiresCharname: Boolean(g.requiresCharname),
-      requiredFields: g.requiredFields || [],
-      inputSchema: g.inputSchema || [],
-      fieldNotes: g.fieldNotes || '',
-    });
-    setProdForm({
-      id: g.id,
-      name: g.name,
-      category: resolveProductCategory(g.category),
-      isTrending: Boolean(g.isTrending),
-      apiProvider: g.apiProvider || 'topix',
-      smileRegion: g.smileRegion || 'br',
-      publisher: g.publisher || '',
-      type: g.type || 'Player ID Top-Up',
-      topixGameCode: g.topixGameCode || '',
-      currencyName: g.currencyName || 'Diamonds 💎',
-      badge: g.badge || 'Popular',
-      requiresZone: Boolean(g.requiresZone),
-      image: g.image || '',
-      coverArt: g.coverArt || '',
-    });
-    setPkgRows(
-      (g.packages || []).map((p) => ({
-        id: p.id,
-        name: p.name,
-        denom: p.denom || p.amount,
-        amount: p.amount,
-        rawPrice: p.rawPrice ?? p.basePrice ?? p.price,
-        price: p.price,
-        profitPercent: p.profitPercent ?? 0,
-        discount: p.discount || null,
-      }))
-    );
-    setProductModalOpen(true);
-  }
-
-  async function fetchRequirements(code, silent = false) {
-    const clean = String(code || '').trim();
-    if (!clean) return null;
-    try {
-      const res = await adminRequest(`/api/admin/topix/requirements/${encodeURIComponent(clean)}`, {}, { onUnauthorized });
-      if (res.success && res.requirements) {
-        setReqMeta(res.requirements);
-        setProdForm((prev) => ({
-          ...prev,
-          type: res.requirements.flowType || prev.type,
-          requiresZone: Boolean(res.requirements.requiresZone),
-        }));
-        if (!silent) showToast(`Fetched Topix requirements for ${clean}!`, 'pink');
-        return res.requirements;
-      } else if (!silent) {
-        showToast(res.error || `Could not fetch fields for "${clean}"`, 'error');
-      }
-    } catch {
-      if (!silent) showToast('Failed to fetch Topix requirements', 'error');
-    }
-    return null;
-  }
-
-  async function fetchSmileOnePackages(code, region) {
-    const clean = String(code || '').trim();
-    const targetRegion = region || prodForm.smileRegion || 'br';
-    if (!clean) {
-      showToast('Enter the Smile.One product code (e.g. mobilelegends) first', 'error');
-      return;
-    }
-    setFetchingSmilePacks(true);
-    setSmileFetchStatus({ ok: null, text: `Fetching ${clean} (${targetRegion.toUpperCase()}) packages...` });
-    try {
-      const res = await adminRequest(
-        '/api/admin/smileone/products',
-        { method: 'POST', body: { product: clean, region: targetRegion } },
-        { onUnauthorized }
-      );
-      if (res?.success && Array.isArray(res.products) && res.products.length > 0) {
-        const margin = Number(prodForm.defaultMargin || 0);
-        const mapped = res.products.map((item, idx) => {
-          const raw = Number(item.price) > 0 ? Number(item.price) : 0.99;
-          const sell = Number((raw * (1 + margin / 100)).toFixed(2));
-          return {
-            id: `${(prodForm.id || clean).toLowerCase()}-s${idx + 1}`,
-            name: item.spu || `Pack #${item.id}`,
-            denom: String(item.id),
-            amount: parseInt(String(item.spu || '').replace(/[^0-9]/g, ''), 10) || (idx + 1),
-            rawPrice: raw,
-            price: sell,
-            profitPercent: margin,
-            discount: null,
-          };
-        });
-        setPkgRows(mapped);
-        const msg = `Imported ${mapped.length} packs from Smile.One (${targetRegion.toUpperCase()} / ${clean}). Verify Price (USDT) before saving.`;
-        setSmileFetchStatus({ ok: true, text: msg });
-        showToast(msg, 'pink');
-      } else {
-        const errMsg = res?.error || `No Smile.One packs found for "${clean}" (${targetRegion.toUpperCase()})`;
-        setSmileFetchStatus({ ok: false, text: errMsg });
-        showToast(errMsg, 'error');
-      }
-    } catch {
-      const errMsg = 'Failed to fetch Smile.One product list';
-      setSmileFetchStatus({ ok: false, text: errMsg });
-      showToast(errMsg, 'error');
-    } finally {
-      setFetchingSmilePacks(false);
-    }
-  }
-
-  async function saveProduct(e) {
-    e.preventDefault();
-    const slug = prodForm.id.trim().toLowerCase();
-    const cleanPkgs = pkgRows
-      .filter((r) => String(r.name || '').trim() && !isNaN(Number(r.price)))
-      .map((r, i) => {
-        const price = Number(r.price) || 0.99;
-        const raw = Number(r.rawPrice) > 0 ? Number(r.rawPrice) : price;
-        return {
-          id: r.id || `${slug}-p${i + 1}`,
-          name: String(r.name).trim(),
-          denom: String(r.denom || r.amount || '100').trim(),
-          amount: Number(r.amount) || 100,
-          price,
-          rawPrice: raw,
-          basePrice: raw,
-          profitPercent: Number(r.profitPercent ?? (raw > 0 ? (((price - raw) / raw) * 100).toFixed(2) : 0)),
-          discount: r.discount || null,
-        };
-      });
-
-    const topixCode = prodForm.topixGameCode.trim() || null;
-    const isSmileOne = String(prodForm.apiProvider || 'topix').toLowerCase() === 'smileone';
-    const reqMatch = !isSmileOne && reqMeta && topixCode && reqMeta.topixCode?.toLowerCase() === topixCode.toLowerCase();
-    const payload = {
-      ...prodForm,
-      id: slug,
-      topixGameCode: topixCode,
-      coverArt: prodForm.coverArt.trim() || prodForm.image.trim(),
-      packages: cleanPkgs,
-      ...(reqMatch
-        ? {
-            isVoucher: Boolean(reqMeta.isVoucher),
-            requiresCharname: Boolean(reqMeta.requiresCharname),
-            requiredFields: reqMeta.requiredFields,
-            inputSchema: reqMeta.inputSchema,
-            fieldNotes: reqMeta.fieldNotes || '',
-          }
-        : !isSmileOne && editMode === 'edit' && topixCode
-        ? { fetchRequirements: true }
-        : {}),
-    };
-
-    try {
-      const url = editMode === 'edit' ? `/api/admin/games/${originalId}` : '/api/admin/games';
-      const res = await adminRequest(url, { method: editMode === 'edit' ? 'PUT' : 'POST', body: payload }, { onUnauthorized });
-      if (res.success) {
-        showToast(res.message, 'pink');
-        setProductModalOpen(false);
-        loadProducts();
-      } else showToast(res.error || 'Failed to save product', 'error');
-    } catch {
-      showToast('Error saving product', 'error');
-    }
+    navigate(`/admin/products/${encodeURIComponent(g.id)}`);
   }
 
   async function deleteProduct(g) {
@@ -540,8 +326,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
             amount: Number(editPkgForm.amount) || 100,
             rawPrice,
             basePrice: rawPrice,
-            profitPercent,
-            price,
+            profitPercent: Number(editPkgForm.profitPercent),
+            price: Number(editPkgForm.price),
+            resellerPrice: Number(editPkgForm.resellerPrice || editPkgForm.price),
             discount: editPkgForm.discount.trim() || null,
           },
         },
@@ -658,43 +445,46 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     const curr = getGameCurrencyInfo(g.code, g.name);
     const margin = 15;
     const keys = Object.keys(denoms);
-    setEditMode('create');
-    setOriginalId('');
-    setReqMeta(meta);
-    setProdForm({
-      id: g.code.toLowerCase().replace(/[^a-z0-9]/g, ''),
-      name: g.name,
-      category: 'Games',
-      isTrending: false,
-      apiProvider: 'topix',
-      smileRegion: 'br',
-      publisher: 'Official Publisher',
-      type: meta?.flowType || (meta?.requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up'),
-      topixGameCode: g.code,
-      currencyName: `${curr.name} ${curr.icon}`,
-      badge: 'Popular',
-      requiresZone: Boolean(meta?.requiresZone),
-      image: g.image || FALLBACK_IMG,
-      coverArt: g.image || FALLBACK_IMG,
+    setImportOpen(false);
+    navigate('/admin/products/new', {
+      state: {
+        prefill: {
+          reqMeta: meta,
+          prodForm: {
+            id: g.code.toLowerCase().replace(/[^a-z0-9]/g, ''),
+            name: g.name,
+            category: 'Games',
+            isTrending: false,
+            apiProvider: 'topix',
+            smileRegion: 'br',
+            publisher: 'Official Publisher',
+            type: meta?.flowType || (meta?.requiresZone ? 'Player ID + Zone ID' : 'Player ID Top-Up'),
+            topixGameCode: g.code,
+            currencyName: `${curr.name} ${curr.icon}`,
+            badge: 'Popular',
+            requiresZone: Boolean(meta?.requiresZone),
+            image: g.image || FALLBACK_IMG,
+            coverArt: g.image || FALLBACK_IMG,
+          },
+          pkgRows:
+            keys.length > 0
+              ? keys.map((k) => {
+                  const raw = Number(denoms[k]) || 1;
+                  const retail = Math.max(0.01, Number((raw * (1 + margin / 100)).toFixed(2)));
+                  const numMatch = String(k).match(/(\d+)/);
+                  return {
+                    name: /[a-zA-Z]/.test(k) ? k : `${k} ${curr.name} ${curr.icon}`,
+                    denom: k,
+                    amount: numMatch ? parseInt(numMatch[1], 10) : 1,
+                    rawPrice: raw,
+                    price: retail,
+                    profitPercent: margin,
+                  };
+                })
+              : [{ name: `100 ${curr.name} ${curr.icon}`, denom: '100', amount: 100, rawPrice: 1, price: 1.25, profitPercent: 25 }],
+        },
+      },
     });
-    setPkgRows(
-      keys.length > 0
-        ? keys.map((k) => {
-            const raw = Number(denoms[k]) || 1;
-            const retail = Math.max(0.01, Number((raw * (1 + margin / 100)).toFixed(2)));
-            const numMatch = String(k).match(/(\d+)/);
-            return {
-              name: /[a-zA-Z]/.test(k) ? k : `${k} ${curr.name} ${curr.icon}`,
-              denom: k,
-              amount: numMatch ? parseInt(numMatch[1], 10) : 1,
-              rawPrice: raw,
-              price: retail,
-              profitPercent: margin,
-            };
-          })
-        : [{ name: `100 ${curr.name} ${curr.icon}`, denom: '100', amount: 100, rawPrice: 1, price: 1.25, profitPercent: 25 }]
-    );
-    setProductModalOpen(true);
   }
 
   async function handleBulkImport() {
@@ -942,8 +732,8 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                           <tr>
                             <th>Pack</th>
                             <th>Raw</th>
-                            <th>Profit</th>
-                            <th>Retail</th>
+                            <th>Customer</th>
+                            <th>Reseller</th>
                             <th />
                           </tr>
                         </thead>
@@ -957,8 +747,10 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                                   <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>Key: {p.denom || '-'}</div>
                                 </td>
                                 <td className="mono" style={{ color: '#059669' }}>{raw ? Number(raw).toFixed(4) : '--'}</td>
-                                <td>+{Number(p.profitPercent || 0)}%</td>
                                 <td><strong>{Number(p.price).toFixed(2)}</strong></td>
+                                <td style={{ color: '#0F766E', fontWeight: 700 }}>
+                                  {Number(p.resellerPrice || p.price).toFixed(2)}
+                                </td>
                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                   <button
                                     type="button"
@@ -971,8 +763,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                                         denom: String(p.denom || p.amount || ''),
                                         amount: String(p.amount || ''),
                                         rawPrice: String(p.rawPrice ?? p.basePrice ?? p.price),
-                                        profitPercent: String(p.profitPercent ?? 15),
+                                        profitPercent: String(p.profitPercent ?? 1.5),
                                         price: String(p.price),
+                                        resellerPrice: String(p.resellerPrice ?? p.price),
                                         discount: p.discount || '',
                                       });
                                     }}
@@ -1016,213 +809,6 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
           </div>
         )}
       </div>
-
-      {/* Add/Edit Product Modal */}
-      {productModalOpen && (
-        <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && setProductModalOpen(false)}>
-          <div className="modal-card neu-convex" style={{ maxWidth: 820, padding: '1.5rem' }}>
-            <button type="button" className="modal-close-btn" onClick={() => setProductModalOpen(false)}>✕</button>
-            <h3 style={{ color: 'var(--forest-green)', marginBottom: '0.9rem' }}>
-              {editMode === 'edit' ? `✏️ Edit ${prodForm.name}` : '➕ Add New Game Product'}
-            </h3>
-            <form className="subpage-form" onSubmit={saveProduct}>
-              <div className="subpage-grid-2">
-                <div>
-                  <label>Game Title</label>
-                  <input
-                    className="subpage-input"
-                    value={prodForm.name}
-                    onChange={(e) => {
-                      const name = e.target.value;
-                      setProdForm((p) => ({
-                        ...p,
-                        name,
-                        ...(editMode === 'create' ? { id: name.toLowerCase().replace(/[^a-z0-9]/g, '') } : {}),
-                      }));
-                    }}
-                    required
-                  />
-                </div>
-                <div>
-                  <label>Slug / Game ID</label>
-                  <input className="subpage-input" value={prodForm.id} onChange={(e) => setProdForm({ ...prodForm, id: e.target.value })} required />
-                </div>
-                <div>
-                  <label>
-                    {prodForm.apiProvider === 'smileone' ? 'Smile.One Product Code' : 'Topix Wholesale Code'}
-                  </label>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <input
-                      className="subpage-input"
-                      placeholder={prodForm.apiProvider === 'smileone' ? 'e.g. mobilelegends' : ''}
-                      value={prodForm.topixGameCode}
-                      onChange={(e) => setProdForm({ ...prodForm, topixGameCode: e.target.value })}
-                    />
-                    {prodForm.apiProvider === 'smileone' ? (
-                      <button
-                        type="button"
-                        className="action-btn-sm"
-                        disabled={fetchingSmilePacks}
-                        onClick={() => fetchSmileOnePackages(prodForm.topixGameCode || prodForm.id)}
-                      >
-                        {fetchingSmilePacks ? '⏳ Importing...' : 'Import Packs'}
-                      </button>
-                    ) : (
-                      <button type="button" className="action-btn-sm" onClick={() => fetchRequirements(prodForm.topixGameCode || prodForm.id)}>
-                        Fetch Fields
-                      </button>
-                    )}
-                  </div>
-                  {prodForm.apiProvider === 'smileone' && (
-                    <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                      Use Smile.One&apos;s slug (e.g. <strong>mobilelegends</strong>, <strong>freefire</strong>, <strong>pubgm</strong>).
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <label>Publisher</label>
-                  <input className="subpage-input" value={prodForm.publisher} onChange={(e) => setProdForm({ ...prodForm, publisher: e.target.value })} />
-                </div>
-                <div>
-                  <label>Storefront Category</label>
-                  <select className="subpage-select" value={prodForm.category} onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}>
-                    <option value="Games">Games (Default)</option>
-                    {customCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label>Fulfillment API Provider</label>
-                  <select className="subpage-select" value={prodForm.apiProvider} onChange={(e) => setProdForm({ ...prodForm, apiProvider: e.target.value })}>
-                    <option value="topix">Topix Reseller API (Active)</option>
-                    <option value="smileone">Smile.One Reseller API (smile.one)</option>
-                  </select>
-                </div>
-                {prodForm.apiProvider === 'smileone' && (
-                  <div>
-                    <label>Smile.One Region (PHP or Brazil)</label>
-                    <select
-                      className="subpage-select"
-                      value={prodForm.smileRegion || 'br'}
-                      onChange={(e) => setProdForm({ ...prodForm, smileRegion: e.target.value })}
-                    >
-                      <option value="br">Brazil (BRL - /br)</option>
-                      <option value="ph">Philippines (PHP - /ph)</option>
-                    </select>
-                  </div>
-                )}
-                <div>
-                  <label>Currency Name</label>
-                  <input className="subpage-input" value={prodForm.currencyName} onChange={(e) => setProdForm({ ...prodForm, currencyName: e.target.value })} />
-                </div>
-                <div>
-                  <label>Card Image URL</label>
-                  <input className="subpage-input" value={prodForm.image} onChange={(e) => setProdForm({ ...prodForm, image: e.target.value })} required />
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', paddingTop: 22 }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
-                    <input type="checkbox" checked={Boolean(prodForm.isTrending)} onChange={(e) => setProdForm({ ...prodForm, isTrending: e.target.checked })} />
-                    <span>Flag to Trending Section</span>
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
-                    <input type="checkbox" checked={prodForm.requiresZone} onChange={(e) => setProdForm({ ...prodForm, requiresZone: e.target.checked })} />
-                    <span>Requires Zone / Server ID</span>
-                  </label>
-                </div>
-              </div>
-
-              {prodForm.apiProvider === 'smileone' && smileFetchStatus && (
-                <div
-                  style={{
-                    fontSize: '0.8rem',
-                    fontWeight: 600,
-                    padding: '0.6rem 0.85rem',
-                    borderRadius: 8,
-                    background: smileFetchStatus.ok === false ? 'rgba(220,38,38,0.08)' : 'rgba(5,150,105,0.08)',
-                    color: smileFetchStatus.ok === false ? '#DC2626' : '#059669',
-                  }}
-                >
-                  {smileFetchStatus.text}
-                </div>
-              )}
-
-              {reqMeta && (
-                <div style={{ fontSize: '0.8rem', padding: '0.6rem 0.85rem', borderRadius: 8, background: 'rgba(20,66,52,0.06)' }}>
-                  {reqMeta.isVoucher
-                    ? '🎟️ Topix Requirement: Voucher / Gift Card (No Player ID needed)'
-                    : `🧩 Topix Fields: ${(reqMeta.inputSchema || []).map((f) => f.label || f.key).join(' + ') || (reqMeta.requiredFields || ['userid']).join(' + ')}`}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-                <label style={{ margin: 0 }}>Packages ({pkgRows.length})</label>
-                <button
-                  type="button"
-                  className="action-btn-sm"
-                  onClick={() => setPkgRows((r) => [...r, { name: '', denom: '', amount: 100, rawPrice: 0.99, price: 0.99, profitPercent: 0 }])}
-                >
-                  ➕ Add Row
-                </button>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
-                {pkgRows.map((row, idx) => (
-                  <div key={idx} className="pkg-row-grid">
-                    <input
-                      className="subpage-input"
-                      placeholder="Title"
-                      value={row.name}
-                      onChange={(e) => setPkgRows((list) => list.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))}
-                    />
-                    <input
-                      className="subpage-input"
-                      placeholder="Denom"
-                      value={row.denom}
-                      onChange={(e) => setPkgRows((list) => list.map((x, i) => (i === idx ? { ...x, denom: e.target.value } : x)))}
-                    />
-                    <input
-                      type="number"
-                      className="subpage-input"
-                      placeholder="Qty"
-                      value={row.amount}
-                      onChange={(e) => setPkgRows((list) => list.map((x, i) => (i === idx ? { ...x, amount: e.target.value } : x)))}
-                    />
-                    <input
-                      type="number"
-                      step="0.0001"
-                      className="subpage-input"
-                      placeholder="Raw $"
-                      value={row.rawPrice}
-                      onChange={(e) => setPkgRows((list) => list.map((x, i) => (i === idx ? { ...x, rawPrice: e.target.value } : x)))}
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      className="subpage-input"
-                      placeholder="Retail $"
-                      value={row.price}
-                      onChange={(e) => setPkgRows((list) => list.map((x, i) => (i === idx ? { ...x, price: e.target.value } : x)))}
-                    />
-                    <button
-                      type="button"
-                      className="action-btn-sm"
-                      style={{ color: '#DC2626' }}
-                      onClick={() => setPkgRows((list) => list.filter((_, i) => i !== idx))}
-                    >
-                      &times;
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              <button type="submit" className="neu-btn pink-btn full-width">💾 Save Product</button>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Add Package Modal */}
       {addPkgGame && (
@@ -1297,7 +883,16 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                   }}
                 />
               </div>
-              <input type="number" step="0.01" className="subpage-input" placeholder="Retail Price" value={editPkgForm.price} onChange={(e) => setEditPkgForm({ ...editPkgForm, price: e.target.value })} required />
+              <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ flex: 1 }}>
+                  <label style={{ fontSize: '0.75rem' }}>Customer Price (USDT)</label>
+                  <input type="number" step="0.01" className="subpage-input" placeholder="Customer Price" value={editPkgForm.price} onChange={(e) => setEditPkgForm({ ...editPkgForm, price: e.target.value })} required />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <label style={{ fontSize: '0.75rem' }}>Reseller Price (USDT)</label>
+                  <input type="number" step="0.01" className="subpage-input" placeholder="Reseller Price" value={editPkgForm.resellerPrice} onChange={(e) => setEditPkgForm({ ...editPkgForm, resellerPrice: e.target.value })} required />
+                </div>
+              </div>
               <input className="subpage-input" placeholder="Badge / Discount (optional)" value={editPkgForm.discount} onChange={(e) => setEditPkgForm({ ...editPkgForm, discount: e.target.value })} />
               <button type="submit" className="neu-btn pink-btn full-width">Update Package</button>
             </form>

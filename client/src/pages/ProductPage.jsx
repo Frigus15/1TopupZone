@@ -96,7 +96,7 @@ export default function ProductPage() {
 
   useEffect(() => {
     loadGame();
-  }, [loadGame]);
+  }, [loadGame, user?.id, user?.role]);
 
   const schemaInfo = useMemo(() => {
     const schema = Array.isArray(game?.inputSchema) ? game.inputSchema : [];
@@ -337,7 +337,14 @@ export default function ProductPage() {
           <div>
             <h1>{game.name}</h1>
             <p className="product-company-name">{game.publisher || 'Official Publisher'}</p>
-            <span className="product-instant-pill">Automated Injection &lt; 30s</span>
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="product-instant-pill">Automated Injection &lt; 30s</span>
+              {game.pricingTier === 'reseller' && (
+                <span className="product-instant-pill" style={{ background: '#0F766E', color: '#FFFFFF' }}>
+                  Reseller Rate Active
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </div>

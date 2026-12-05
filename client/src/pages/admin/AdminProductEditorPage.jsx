@@ -1,0 +1,875 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { adminRequest } from '../../api/admin';
+import { useToast } from '../../context/ToastContext';
+
+const DEFAULT_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80';
+const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80';
+
+function calcUsdt(baseUsdt, pct) {
+  const b = Number(baseUsdt);
+  const p = Number(pct);
+  if (!Number.isFinite(b) || b <= 0) return 0.99;
+  const m = Number.isFinite(p) ? p : 0;
+  return Math.max(0.01, Number((b * (1 + m / 100)).toFixed(2)));
+}
+
+export default function AdminProductEditorPage({ mode = 'create', gameId = '', onUnauthorized, onBack, onSaved }) {
+  const { showToast } = useToast();
+  const location = useLocation();
+  const prefill = !gameId ? location.state?.prefill || null : null;
+  const isEdit = mode === 'edit' && Boolean(gameId);
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [customCategories, setCustomCategories] = useState([]);
+
+  // Pricing formula controls
+  const [smileCoinRate, setSmileCoinRate] = useState('0');
+  const [customerProfitPct, setCustomerProfitPct] = useState('1.5');
+  const [resellerProfitPct, setResellerProfitPct] = useState('1.5');
+  const [savingCoinRate, setSavingCoinRate] = useState(false);
+
+  const [reqMeta, setReqMeta] = useState(null);
+  const [smileFetchStatus, setSmileFetchStatus] = useState(null);
+  const [fetchingSmilePacks, setFetchingSmilePacks] = useState(false);
+
+  const [prodForm, setProdForm] = useState({
+    id: '',
+    name: '',
+    category: 'Games',
+    isTrending: false,
+    apiProvider: 'topix',
+    smileRegion: 'br',
+    publisher: 'Official Publisher',
+    type: 'Player ID Top-Up',
+    topixGameCode: '',
+    currencyName: 'Diamonds 💎',
+    badge: 'Popular',
+    requiresZone: false,
+    image: DEFAULT_IMG,
+    coverArt: DEFAULT_COVER,
+  });
+
+  const [pkgRows, setPkgRows] = useState([
+    { id: '', name: 'Small Pack', denom: '100', amount: 100, coinRate: '', rawPrice: 0.99, price: 1.0, resellerPrice: 1.0, profitPercent: 1.5, resellerProfitPercent: 1.5 },
+  ]);
+
+  const computeRowPricing = useCallback(
+    (row, provider, coinRateVal, custPctVal, resPctVal) => {
+      const isSmile = String(provider || 'topix').toLowerCase() === 'smileone';
+      const scRate = Number(coinRateVal) || 0;
+      const cPct = Number(custPctVal);
+      const rPct = Number(resPctVal);
+      const safeCPct = Number.isFinite(cPct) ? cPct : 1.5;
+      const safeRPct = Number.isFinite(rPct) ? rPct : safeCPct;
+
+      if (isSmile) {
+        const prodRate = Number(row.coinRate !== '' && row.coinRate !== null && row.coinRate !== undefined ? row.coinRate : row.rawPrice) || 0;
+        const baseUsdt = scRate > 0 && prodRate > 0
+          ? Number((scRate * prodRate).toFixed(4))
+          : (Number(row.rawPrice) > 0 ? Number(row.rawPrice) : 0.99);
+        return {
+          ...row,
+          coinRate: prodRate > 0 ? prodRate : row.coinRate,
+          rawPrice: baseUsdt,
+          price: calcUsdt(baseUsdt, safeCPct),
+          resellerPrice: calcUsdt(baseUsdt, safeRPct),
+          profitPercent: safeCPct,
+          resellerProfitPercent: safeRPct,
+        };
+      }
+
+      const raw = Number(row.rawPrice) > 0 ? Number(row.rawPrice) : 0.99;
+      return {
+        ...row,
+        rawPrice: raw,
+        price: calcUsdt(raw, safeCPct),
+        resellerPrice: calcUsdt(raw, safeRPct),
+        profitPercent: safeCPct,
+        resellerProfitPercent: safeRPct,
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function init() {
+      setLoading(true);
+      try {
+        const [gamesRes, catsRes, syncRes] = await Promise.all([
+          adminRequest('/api/admin/games', {}, { onUnauthorized }),
+          adminRequest('/api/admin/categories', {}, { onUnauthorized }).catch(() => null),
+          adminRequest('/api/admin/price-sync/settings', {}, { onUnauthorized }).catch(() => null),
+        ]);
+
+        if (cancelled) return;
+
+        const cats = Array.isArray(catsRes?.categories)
+          ? catsRes.categories.map((c) => String(c || '').trim()).filter(Boolean)
+          : [];
+        setCustomCategories(cats);
+
+        const defCustPct = syncRes?.defaultProfitPercent !== undefined ? Number(syncRes.defaultProfitPercent) : 1.5;
+        const defResPct = syncRes?.resellerProfitPercent !== undefined ? Number(syncRes.resellerProfitPercent) : defCustPct;
+        const defScRate = syncRes?.smileCoinRate !== undefined ? Number(syncRes.smileCoinRate) : 0;
+
+        setSmileCoinRate(String(defScRate));
+        setCustomerProfitPct(String(defCustPct));
+        setResellerProfitPct(String(defResPct));
+
+        if (isEdit) {
+          const all = gamesRes?.games || [];
+          const found = all.find((x) => String(x.id).toLowerCase() === String(gameId).toLowerCase());
+          if (!found) {
+            showToast(`Product "${gameId}" not found`, 'error');
+            onBack?.();
+            return;
+          }
+
+          const resolveCat = (raw) => {
+            const c = String(raw || '').trim();
+            if (!c) return 'Games';
+            const match = cats.find((x) => x.toLowerCase() === c.toLowerCase());
+            return match || 'Games';
+          };
+
+          setReqMeta({
+            topixCode: found.topixGameCode || found.id,
+            isVoucher: Boolean(found.isVoucher),
+            requiresZone: Boolean(found.requiresZone),
+            requiresCharname: Boolean(found.requiresCharname),
+            requiredFields: found.requiredFields || [],
+            inputSchema: found.inputSchema || [],
+            fieldNotes: found.fieldNotes || '',
+          });
+
+          setProdForm({
+            id: found.id,
+            name: found.name,
+            category: resolveCat(found.category),
+            isTrending: Boolean(found.isTrending),
+            apiProvider: found.apiProvider || 'topix',
+            smileRegion: found.smileRegion || 'br',
+            publisher: found.publisher || '',
+            type: found.type || 'Player ID Top-Up',
+            topixGameCode: found.topixGameCode || '',
+            currencyName: found.currencyName || 'Diamonds 💎',
+            badge: found.badge || 'Popular',
+            requiresZone: Boolean(found.requiresZone),
+            image: found.image || DEFAULT_IMG,
+            coverArt: found.coverArt || DEFAULT_COVER,
+          });
+
+          const firstPkg = (found.packages || [])[0];
+          if (firstPkg && firstPkg.profitPercent !== undefined && firstPkg.profitPercent !== null) {
+            setCustomerProfitPct(String(firstPkg.profitPercent));
+          }
+          if (firstPkg && firstPkg.resellerProfitPercent !== undefined && firstPkg.resellerProfitPercent !== null) {
+            setResellerProfitPct(String(firstPkg.resellerProfitPercent));
+          }
+
+          setPkgRows(
+            (found.packages || []).map((p) => {
+              const raw = p.rawPrice ?? p.basePrice ?? p.price;
+              return {
+                id: p.id,
+                name: p.name,
+                denom: p.denom || p.amount,
+                amount: p.amount,
+                coinRate: p.coinRate ?? (found.apiProvider === 'smileone' ? raw : ''),
+                rawPrice: raw,
+                price: p.price,
+                resellerPrice: p.resellerPrice ?? p.price,
+                profitPercent: p.profitPercent ?? defCustPct,
+                resellerProfitPercent: p.resellerProfitPercent ?? defResPct,
+                discount: p.discount || null,
+              };
+            })
+          );
+        } else if (prefill) {
+          setReqMeta(prefill.reqMeta || null);
+          setProdForm((prev) => ({ ...prev, ...prefill.prodForm }));
+          if (Array.isArray(prefill.pkgRows) && prefill.pkgRows.length > 0) {
+            setPkgRows(
+              prefill.pkgRows.map((row) =>
+                computeRowPricing(row, prefill.prodForm?.apiProvider || 'topix', defScRate, defCustPct, defResPct)
+              )
+            );
+          }
+        } else {
+          // New product defaults to 1.5% profit on Smile.One & Topix when creating
+          setCustomerProfitPct('1.5');
+          setPkgRows([
+            computeRowPricing(
+              { id: '', name: 'Starter Pack', denom: '1', amount: 100, coinRate: 50, rawPrice: 0.99 },
+              'topix',
+              defScRate,
+              1.5,
+              defResPct
+            ),
+          ]);
+        }
+      } catch {
+        // Handled upstream
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    init();
+    return () => {
+      cancelled = true;
+    };
+  }, [isEdit, gameId, onUnauthorized, showToast, onBack, computeRowPricing]);
+
+  function recalculateAllRows(nextProvider = prodForm.apiProvider, nextScRate = smileCoinRate, nextCustPct = customerProfitPct, nextResPct = resellerProfitPct) {
+    setPkgRows((rows) => rows.map((row) => computeRowPricing(row, nextProvider, nextScRate, nextCustPct, nextResPct)));
+  }
+
+  async function handleSaveSmileCoinRateSetting() {
+    const num = parseFloat(smileCoinRate);
+    if (isNaN(num) || num <= 0) {
+      return showToast('Enter a valid Smile Coin Rate (USDT per 1 Smile Coin)', 'error');
+    }
+    setSavingCoinRate(true);
+    try {
+      const res = await adminRequest(
+        '/api/admin/price-sync/smile-rate',
+        {
+          method: 'POST',
+          body: {
+            smileCoinRate: num,
+            profitPercent: parseFloat(customerProfitPct) || 1.5,
+            resellerProfitPercent: parseFloat(resellerProfitPct) || 1.5,
+            applyNow: true,
+          },
+        },
+        { onUnauthorized }
+      );
+      if (res?.success) {
+        recalculateAllRows(prodForm.apiProvider, num, customerProfitPct, resellerProfitPct);
+        showToast(res.message || `Saved 1 Smile Coin = ${num} USDT!`, 'pink');
+      } else {
+        showToast(res?.error || 'Failed to save Smile Coin rate', 'error');
+      }
+    } catch {
+      showToast('Error saving Smile Coin rate', 'error');
+    } finally {
+      setSavingCoinRate(false);
+    }
+  }
+
+  async function fetchRequirements(code, silent = false) {
+    const clean = String(code || '').trim();
+    if (!clean) return null;
+    try {
+      const res = await adminRequest(`/api/admin/topix/requirements/${encodeURIComponent(clean)}`, {}, { onUnauthorized });
+      if (res.success && res.requirements) {
+        setReqMeta(res.requirements);
+        setProdForm((prev) => ({
+          ...prev,
+          type: res.requirements.flowType || prev.type,
+          requiresZone: Boolean(res.requirements.requiresZone),
+        }));
+        if (!silent) showToast(`Fetched Topix requirements for ${clean}!`, 'pink');
+        return res.requirements;
+      } else if (!silent) {
+        showToast(res.error || `Could not fetch fields for "${clean}"`, 'error');
+      }
+    } catch {
+      if (!silent) showToast('Failed to fetch Topix requirements', 'error');
+    }
+    return null;
+  }
+
+  async function fetchSmileOnePackages(code, region) {
+    const clean = String(code || '').trim();
+    const targetRegion = region || prodForm.smileRegion || 'br';
+    if (!clean) {
+      showToast('Enter the Smile.One product code (e.g. mobilelegends) first', 'error');
+      return;
+    }
+    setFetchingSmilePacks(true);
+    setSmileFetchStatus({ ok: null, text: `Fetching ${clean} (${targetRegion.toUpperCase()}) packages...` });
+    try {
+      const res = await adminRequest(
+        '/api/admin/smileone/products',
+        { method: 'POST', body: { product: clean, region: targetRegion } },
+        { onUnauthorized }
+      );
+      if (res?.success && Array.isArray(res.products) && res.products.length > 0) {
+        const scRate = Number(smileCoinRate) || 0;
+        const cPct = Number(customerProfitPct);
+        const rPct = Number(resellerProfitPct);
+        const safeCPct = Number.isFinite(cPct) ? cPct : 1.5;
+        const safeRPct = Number.isFinite(rPct) ? rPct : safeCPct;
+        const slug = (prodForm.id || clean).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+
+        const mapped = res.products.map((item, idx) => {
+          const prodCoinRate = Number(item.price) > 0 ? Number(item.price) : 1;
+          const baseUsdt = scRate > 0 ? Number((scRate * prodCoinRate).toFixed(4)) : prodCoinRate;
+          return {
+            id: `${slug}-s${idx + 1}`,
+            name: item.spu || `Pack #${item.id}`,
+            denom: String(item.id),
+            amount: parseInt(String(item.spu || '').replace(/[^0-9]/g, ''), 10) || (idx + 1),
+            coinRate: prodCoinRate,
+            rawPrice: baseUsdt,
+            price: calcUsdt(baseUsdt, safeCPct),
+            resellerPrice: calcUsdt(baseUsdt, safeRPct),
+            profitPercent: safeCPct,
+            resellerProfitPercent: safeRPct,
+            discount: null,
+          };
+        });
+        setPkgRows(mapped);
+        const msg = scRate > 0
+          ? `Imported ${mapped.length} packs from Smile.One (${targetRegion.toUpperCase()}) at 1 SC = ${scRate} USDT (+${safeCPct}% / Reseller +${safeRPct}%).`
+          : `Imported ${mapped.length} packs from Smile.One (${targetRegion.toUpperCase()}). Set your Smile Coin Rate above to convert Smile Coins into USDT.`;
+        setSmileFetchStatus({ ok: true, text: msg });
+        showToast(msg, 'pink');
+      } else {
+        const errMsg = res?.error || `No Smile.One packs found for "${clean}" (${targetRegion.toUpperCase()})`;
+        setSmileFetchStatus({ ok: false, text: errMsg });
+        showToast(errMsg, 'error');
+      }
+    } catch {
+      const errMsg = 'Failed to fetch Smile.One product list';
+      setSmileFetchStatus({ ok: false, text: errMsg });
+      showToast(errMsg, 'error');
+    } finally {
+      setFetchingSmilePacks(false);
+    }
+  }
+
+  async function saveProduct(e) {
+    e.preventDefault();
+    const autoSlug = (prodForm.id || prodForm.name)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '');
+    const slug = autoSlug || `game_${Date.now()}`;
+    const isSmileOne = String(prodForm.apiProvider || 'topix').toLowerCase() === 'smileone';
+    const scRate = Number(smileCoinRate) || 0;
+    const cPct = Number(customerProfitPct);
+    const rPct = Number(resellerProfitPct);
+    const safeCPct = Number.isFinite(cPct) ? cPct : 1.5;
+    const safeRPct = Number.isFinite(rPct) ? rPct : safeCPct;
+
+    const cleanPkgs = pkgRows
+      .filter((r) => String(r.name || '').trim() && !isNaN(Number(r.price)))
+      .map((r, i) => {
+        const prodCoin = isSmileOne && r.coinRate !== '' && r.coinRate !== null && Number(r.coinRate) > 0
+          ? Number(r.coinRate)
+          : null;
+        const computedRaw = isSmileOne && prodCoin && scRate > 0
+          ? Number((scRate * prodCoin).toFixed(4))
+          : (Number(r.rawPrice) > 0 ? Number(r.rawPrice) : Number(r.price) || 0.99);
+        const custPrice = Number(r.price) > 0 ? Number(r.price) : calcUsdt(computedRaw, safeCPct);
+        const resPrice = Number(r.resellerPrice) > 0 ? Number(r.resellerPrice) : calcUsdt(computedRaw, safeRPct);
+
+        return {
+          id: r.id || `${slug}-p${i + 1}`,
+          name: String(r.name).trim(),
+          denom: String(r.denom || (isSmileOne ? `${i + 1}` : r.amount) || `${i + 1}`).trim(),
+          amount: Number(r.amount) || 100,
+          coinRate: prodCoin,
+          rawPrice: computedRaw,
+          basePrice: computedRaw,
+          price: custPrice,
+          resellerPrice: resPrice,
+          profitPercent: Number(r.profitPercent ?? safeCPct),
+          resellerProfitPercent: Number(r.resellerProfitPercent ?? safeRPct),
+          discount: r.discount || null,
+        };
+      });
+
+    const topixCode = prodForm.topixGameCode.trim() || (isSmileOne ? slug : null);
+    const reqMatch = !isSmileOne && reqMeta && topixCode && reqMeta.topixCode?.toLowerCase() === topixCode.toLowerCase();
+    const payload = {
+      ...prodForm,
+      id: slug,
+      topixGameCode: topixCode,
+      coverArt: prodForm.coverArt.trim() || prodForm.image.trim(),
+      packages: cleanPkgs,
+      ...(reqMatch
+        ? {
+            isVoucher: Boolean(reqMeta.isVoucher),
+            requiresCharname: Boolean(reqMeta.requiresCharname),
+            requiredFields: reqMeta.requiredFields,
+            inputSchema: reqMeta.inputSchema,
+            fieldNotes: reqMeta.fieldNotes || '',
+          }
+        : !isSmileOne && isEdit && topixCode
+        ? { fetchRequirements: true }
+        : {}),
+    };
+
+    setSaving(true);
+    try {
+      const url = isEdit ? `/api/admin/games/${encodeURIComponent(gameId)}` : '/api/admin/games';
+      const res = await adminRequest(url, { method: isEdit ? 'PUT' : 'POST', body: payload }, { onUnauthorized });
+      if (res.success) {
+        showToast(res.message || 'Product saved!', 'pink');
+        onSaved?.();
+      } else {
+        showToast(res.error || 'Failed to save product', 'error');
+      }
+    } catch {
+      showToast('Error saving product', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleRowChange(idx, field, val) {
+    setPkgRows((list) =>
+      list.map((row, i) => {
+        if (i !== idx) return row;
+        const next = { ...row, [field]: val };
+        const isSmile = prodForm.apiProvider === 'smileone';
+        const scRate = Number(smileCoinRate) || 0;
+        const cPct = Number(customerProfitPct);
+        const rPct = Number(resellerProfitPct);
+        const safeCPct = Number.isFinite(cPct) ? cPct : 1.5;
+        const safeRPct = Number.isFinite(rPct) ? rPct : safeCPct;
+
+        if (field === 'coinRate' && isSmile) {
+          const prodCoin = Number(val);
+          if (Number.isFinite(prodCoin) && prodCoin > 0) {
+            const baseUsdt = scRate > 0 ? Number((scRate * prodCoin).toFixed(4)) : prodCoin;
+            next.rawPrice = baseUsdt;
+            next.price = calcUsdt(baseUsdt, safeCPct);
+            next.resellerPrice = calcUsdt(baseUsdt, safeRPct);
+          }
+        } else if (field === 'rawPrice') {
+          const rawNum = Number(val);
+          if (Number.isFinite(rawNum) && rawNum > 0) {
+            next.price = calcUsdt(rawNum, safeCPct);
+            next.resellerPrice = calcUsdt(rawNum, safeRPct);
+          }
+        }
+        return next;
+      })
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="admin-card" style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
+        Loading product editor...
+      </div>
+    );
+  }
+
+  const isSmile = prodForm.apiProvider === 'smileone';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <div>
+            <h3>{isEdit ? `✏️ Edit Product: ${prodForm.name}` : '➕ Add New Product'}</h3>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+              Product ID &amp; Package IDs are assigned automatically by the system.
+            </span>
+          </div>
+          <button type="button" className="neu-btn" onClick={onBack}>
+            ← Back to Products
+          </button>
+        </div>
+
+        <form className="subpage-form" onSubmit={saveProduct}>
+          <div className="subpage-grid-2">
+            <div>
+              <label>Game Title</label>
+              <input
+                className="subpage-input"
+                value={prodForm.name}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  setProdForm((p) => ({
+                    ...p,
+                    name,
+                    ...(!isEdit
+                      ? {
+                          id: name
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, '_')
+                            .replace(/^_|_$/g, ''),
+                        }
+                      : {}),
+                  }));
+                }}
+                required
+              />
+            </div>
+            <div>
+              <label>Auto Product ID / Slug</label>
+              <input
+                className="subpage-input"
+                value={prodForm.id}
+                onChange={(e) => setProdForm({ ...prodForm, id: e.target.value })}
+                placeholder="Auto-generated from title"
+                required
+              />
+            </div>
+
+            <div>
+              <label>Fulfillment API Provider</label>
+              <select
+                className="subpage-select"
+                value={prodForm.apiProvider}
+                onChange={(e) => {
+                  const nextProv = e.target.value;
+                  setProdForm((p) => ({ ...p, apiProvider: nextProv }));
+                  if (nextProv === 'smileone') {
+                    setCustomerProfitPct('1.5');
+                    recalculateAllRows(nextProv, smileCoinRate, '1.5', resellerProfitPct);
+                  }
+                }}
+              >
+                <option value="topix">Topix Reseller API (Active)</option>
+                <option value="smileone">Smile.One Reseller API (smile.one)</option>
+              </select>
+            </div>
+
+            {isSmile && (
+              <div>
+                <label>Smile.One Region (PHP or Brazil)</label>
+                <select
+                  className="subpage-select"
+                  value={prodForm.smileRegion || 'br'}
+                  onChange={(e) => setProdForm({ ...prodForm, smileRegion: e.target.value })}
+                >
+                  <option value="br">Brazil (BRL - /br)</option>
+                  <option value="ph">Philippines (PHP - /ph)</option>
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label>{isSmile ? 'Smile.One Product Code' : 'Topix Wholesale Code'}</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="subpage-input"
+                  placeholder={isSmile ? 'e.g. mobilelegends' : ''}
+                  value={prodForm.topixGameCode}
+                  onChange={(e) => setProdForm({ ...prodForm, topixGameCode: e.target.value })}
+                />
+                {isSmile ? (
+                  <button
+                    type="button"
+                    className="action-btn-sm"
+                    disabled={fetchingSmilePacks}
+                    onClick={() => fetchSmileOnePackages(prodForm.topixGameCode || prodForm.id)}
+                  >
+                    {fetchingSmilePacks ? '⏳ Importing...' : 'Import Packs'}
+                  </button>
+                ) : (
+                  <button type="button" className="action-btn-sm" onClick={() => fetchRequirements(prodForm.topixGameCode || prodForm.id)}>
+                    Fetch Fields
+                  </button>
+                )}
+              </div>
+              {isSmile && (
+                <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: 4 }}>
+                  Use Smile.One&apos;s slug (e.g. <strong>mobilelegends</strong>, <strong>freefire</strong>, <strong>pubgm</strong>).
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label>Storefront Category</label>
+              <select className="subpage-select" value={prodForm.category} onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}>
+                <option value="Games">Games (Default)</option>
+                {customCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label>Publisher</label>
+              <input className="subpage-input" value={prodForm.publisher} onChange={(e) => setProdForm({ ...prodForm, publisher: e.target.value })} />
+            </div>
+            <div>
+              <label>Currency Name</label>
+              <input className="subpage-input" value={prodForm.currencyName} onChange={(e) => setProdForm({ ...prodForm, currencyName: e.target.value })} />
+            </div>
+            <div>
+              <label>Card Image URL</label>
+              <input className="subpage-input" value={prodForm.image} onChange={(e) => setProdForm({ ...prodForm, image: e.target.value })} required />
+            </div>
+            <div>
+              <label>Cover Art URL (Optional)</label>
+              <input className="subpage-input" value={prodForm.coverArt} onChange={(e) => setProdForm({ ...prodForm, coverArt: e.target.value })} />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', paddingTop: 18 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
+                <input type="checkbox" checked={Boolean(prodForm.isTrending)} onChange={(e) => setProdForm({ ...prodForm, isTrending: e.target.checked })} />
+                <span>Flag to Trending Section</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0 }}>
+                <input type="checkbox" checked={prodForm.requiresZone} onChange={(e) => setProdForm({ ...prodForm, requiresZone: e.target.checked })} />
+                <span>Requires Zone / Server ID</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Pricing Formula Controls: Smile Coin Rate + Customer Profit % + Reseller Profit % */}
+          <div
+            style={{
+              padding: '1rem',
+              borderRadius: 12,
+              background: 'rgba(20,66,52,0.04)',
+              border: '1px solid rgba(20,66,52,0.12)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.85rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong style={{ color: 'var(--forest-green)' }}>
+                  {isSmile ? '🪙 Smile Coin Rate & Two-Tier Pricing Calculator' : '💹 Two-Tier Pricing Calculator (Customer vs Reseller)'}
+                </strong>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  {isSmile
+                    ? 'Formula: Base USDT = Smile Coin Rate × Product Rate (SC) • Final = Base × (1 + Profit %)'
+                    : 'Formula: Customer Price = Raw × (1 + Customer %) • Reseller Price = Raw × (1 + Reseller %)'}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="neu-btn"
+                onClick={() => recalculateAllRows(prodForm.apiProvider, smileCoinRate, customerProfitPct, resellerProfitPct)}
+              >
+                🔄 Apply Formula to All Rows
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              {isSmile && (
+                <div style={{ flex: 1, minWidth: 200 }}>
+                  <label>Smile Coin Rate (1 SC in USDT)</label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="0"
+                      className="subpage-input"
+                      placeholder="e.g. 0.0200"
+                      value={smileCoinRate}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSmileCoinRate(val);
+                        recalculateAllRows(prodForm.apiProvider, val, customerProfitPct, resellerProfitPct);
+                      }}
+                    />
+                    <button type="button" className="action-btn-sm" disabled={savingCoinRate} onClick={handleSaveSmileCoinRateSetting}>
+                      {savingCoinRate ? '⏳...' : 'Save Rate'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ width: 170 }}>
+                <label>Normal Customer Profit (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  className="subpage-input"
+                  value={customerProfitPct}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomerProfitPct(val);
+                    recalculateAllRows(prodForm.apiProvider, smileCoinRate, val, resellerProfitPct);
+                  }}
+                />
+              </div>
+
+              <div style={{ width: 170 }}>
+                <label>Reseller Profit (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  className="subpage-input"
+                  value={resellerProfitPct}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setResellerProfitPct(val);
+                    recalculateAllRows(prodForm.apiProvider, smileCoinRate, customerProfitPct, val);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {isSmile && smileFetchStatus && (
+            <div
+              style={{
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                padding: '0.65rem 0.9rem',
+                borderRadius: 8,
+                background: smileFetchStatus.ok === false ? 'rgba(220,38,38,0.08)' : 'rgba(5,150,105,0.08)',
+                color: smileFetchStatus.ok === false ? '#DC2626' : '#059669',
+              }}
+            >
+              {smileFetchStatus.text}
+            </div>
+          )}
+
+          {reqMeta && !isSmile && (
+            <div style={{ fontSize: '0.8rem', padding: '0.65rem 0.9rem', borderRadius: 8, background: 'rgba(20,66,52,0.06)' }}>
+              {reqMeta.isVoucher
+                ? '🎟️ Topix Requirement: Voucher / Gift Card (No Player ID needed)'
+                : `🧩 Topix Fields: ${(reqMeta.inputSchema || []).map((f) => f.label || f.key).join(' + ') || (reqMeta.requiredFields || ['userid']).join(' + ')}`}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+            <label style={{ margin: 0 }}>Packages ({pkgRows.length})</label>
+            <button
+              type="button"
+              className="action-btn-sm"
+              onClick={() =>
+                setPkgRows((r) => [
+                  ...r,
+                  computeRowPricing(
+                    {
+                      id: '',
+                      name: '',
+                      denom: String(r.length + 1),
+                      amount: 100,
+                      coinRate: isSmile ? 50 : '',
+                      rawPrice: 0.99,
+                    },
+                    prodForm.apiProvider,
+                    smileCoinRate,
+                    customerProfitPct,
+                    resellerProfitPct
+                  ),
+                ])
+              }
+            >
+              ➕ Add Package Row
+            </button>
+          </div>
+
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>{isSmile ? 'SmileOne ID / Denom' : 'Denom Key'}</th>
+                  <th>Qty</th>
+                  {isSmile && <th>Product Rate (SC)</th>}
+                  <th>Base Cost (USDT)</th>
+                  <th>Customer Price (USDT)</th>
+                  <th>Reseller Price (USDT)</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {pkgRows.map((row, idx) => (
+                  <tr key={idx}>
+                    <td style={{ minWidth: 165 }}>
+                      <input
+                        className="subpage-input"
+                        placeholder="e.g. 86 Diamonds"
+                        value={row.name}
+                        onChange={(e) => handleRowChange(idx, 'name', e.target.value)}
+                      />
+                    </td>
+                    <td style={{ minWidth: 105 }}>
+                      <input
+                        className="subpage-input"
+                        placeholder={isSmile ? 'Product ID' : 'Denom'}
+                        value={row.denom}
+                        onChange={(e) => handleRowChange(idx, 'denom', e.target.value)}
+                      />
+                    </td>
+                    <td style={{ width: 88 }}>
+                      <input
+                        type="number"
+                        className="subpage-input"
+                        value={row.amount}
+                        onChange={(e) => handleRowChange(idx, 'amount', e.target.value)}
+                      />
+                    </td>
+                    {isSmile && (
+                      <td style={{ minWidth: 120 }}>
+                        <input
+                          type="number"
+                          step="0.0001"
+                          min="0"
+                          className="subpage-input"
+                          placeholder="Smile Coins"
+                          value={row.coinRate ?? ''}
+                          onChange={(e) => handleRowChange(idx, 'coinRate', e.target.value)}
+                        />
+                      </td>
+                    )}
+                    <td style={{ minWidth: 115 }}>
+                      <input
+                        type="number"
+                        step="0.0001"
+                        className="subpage-input"
+                        value={row.rawPrice}
+                        onChange={(e) => handleRowChange(idx, 'rawPrice', e.target.value)}
+                      />
+                    </td>
+                    <td style={{ minWidth: 115 }}>
+                      <input
+                        type="number"
+                        step="0.01"
+                        className="subpage-input"
+                        value={row.price}
+                        onChange={(e) => handleRowChange(idx, 'price', e.target.value)}
+                      />
+                    </td>
+                    <td style={{ minWidth: 115 }}>
+                      <input
+                        type="number"
+                        step="0.01"
+                        className="subpage-input"
+                        value={row.resellerPrice ?? row.price}
+                        onChange={(e) => handleRowChange(idx, 'resellerPrice', e.target.value)}
+                      />
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="action-btn-sm"
+                        style={{ color: '#DC2626' }}
+                        onClick={() => setPkgRows((list) => list.filter((_, i) => i !== idx))}
+                      >
+                        &times;
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: 8 }}>
+            <button type="button" className="neu-btn" onClick={onBack}>Cancel</button>
+            <button type="submit" className="neu-btn pink-btn" disabled={saving}>
+              {saving ? '⏳ Saving...' : '💾 Save Product'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

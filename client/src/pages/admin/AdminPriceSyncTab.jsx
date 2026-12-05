@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
 
-const PRESET_MARGINS = [5, 10, 15, 20, 30];
+const PRESET_MARGINS = [1.5, 3, 5, 10, 15, 20];
 const INTERVAL_OPTIONS = [
   { value: 5, label: 'Every 5 Mins' },
   { value: 15, label: 'Every 15 Mins' },
@@ -22,8 +22,12 @@ export default function AdminPriceSyncTab({
 
   const [games, setGames] = useState([]);
   const [scope, setScope] = useState(initialScope || 'all');
-  const [profitInput, setProfitInput] = useState('15');
-  const [savedMargin, setSavedMargin] = useState(15);
+  const [profitInput, setProfitInput] = useState('1.5');
+  const [savedMargin, setSavedMargin] = useState(1.5);
+  const [resellerProfitInput, setResellerProfitInput] = useState('1.5');
+  const [savedResellerMargin, setSavedResellerMargin] = useState(1.5);
+  const [smileCoinRateInput, setSmileCoinRateInput] = useState('0');
+  const [savedSmileCoinRate, setSavedSmileCoinRate] = useState(0);
 
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
@@ -33,7 +37,7 @@ export default function AdminPriceSyncTab({
   const [previewItems, setPreviewItems] = useState([]);
   const [previewMetaNote, setPreviewMetaNote] = useState('');
   const [loadingPreview, setLoadingPreview] = useState(false);
-  const [syncingAction, setSyncingAction] = useState(''); // '' | 'raw' | 'live' | 'schedule'
+  const [syncingAction, setSyncingAction] = useState(''); // '' | 'raw' | 'live' | 'schedule' | 'smilerate'
   const [alertBox, setAlertBox] = useState(null);
 
   useEffect(() => {
@@ -41,15 +45,17 @@ export default function AdminPriceSyncTab({
   }, [initialScope]);
 
   const loadPreview = useCallback(
-    async ({ live = false, customMargin = null, customScope = null } = {}) => {
+    async ({ live = false, customMargin = null, customResellerMargin = null, customSmileRate = null, customScope = null } = {}) => {
       const m = customMargin !== null ? Number(customMargin) : parseFloat(profitInput);
+      const rm = customResellerMargin !== null ? Number(customResellerMargin) : parseFloat(resellerProfitInput);
+      const sr = customSmileRate !== null ? customSmileRate : smileCoinRateInput;
       const sc = customScope !== null ? customScope : scope;
       if (isNaN(m) || m < 0) return;
 
       if (live) setLoadingPreview(true);
       try {
         const res = await adminRequest(
-          `/api/admin/price-sync/preview?profitPercent=${m}&gameId=${encodeURIComponent(sc)}&live=${live ? '1' : '0'}`,
+          `/api/admin/price-sync/preview?profitPercent=${m}&resellerProfitPercent=${isNaN(rm) ? m : rm}&smileCoinRate=${encodeURIComponent(sr || '')}&gameId=${encodeURIComponent(sc)}&live=${live ? '1' : '0'}`,
           {},
           { onUnauthorized }
         );
@@ -57,8 +63,8 @@ export default function AdminPriceSyncTab({
           setPreviewItems(res.preview);
           setPreviewMetaNote(
             live
-              ? `${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Calculated from Raw Price`
-              : 'Calculated from stored Raw Price (click "🔍 Fetch & Preview" or use Auto Updater for live Topix rates)'
+              ? `${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Customer +${m}% / Reseller +${isNaN(rm) ? m : rm}%`
+              : 'Previewing Customer vs Reseller prices from stored Raw / Smile Coin formula'
           );
         }
       } catch (err) {
@@ -67,7 +73,7 @@ export default function AdminPriceSyncTab({
         if (live) setLoadingPreview(false);
       }
     },
-    [profitInput, scope, onUnauthorized, showToast]
+    [profitInput, resellerProfitInput, smileCoinRateInput, scope, onUnauthorized, showToast]
   );
 
   const loadInitial = useCallback(async () => {
@@ -77,12 +83,27 @@ export default function AdminPriceSyncTab({
         adminRequest('/api/admin/games', {}, { onUnauthorized }),
       ]);
 
-      let activeMargin = 15;
+      let activeMargin = 1.5;
+      let activeResellerMargin = 1.5;
+      let activeSmileRate = 0;
       if (settingsRes?.success) {
         if (settingsRes.defaultProfitPercent !== undefined) {
           activeMargin = Number(settingsRes.defaultProfitPercent);
           setSavedMargin(activeMargin);
           setProfitInput(String(activeMargin));
+        }
+        if (settingsRes.resellerProfitPercent !== undefined) {
+          activeResellerMargin = Number(settingsRes.resellerProfitPercent);
+          setSavedResellerMargin(activeResellerMargin);
+          setResellerProfitInput(String(activeResellerMargin));
+        } else {
+          setSavedResellerMargin(activeMargin);
+          setResellerProfitInput(String(activeMargin));
+        }
+        if (settingsRes.smileCoinRate !== undefined) {
+          activeSmileRate = Number(settingsRes.smileCoinRate);
+          setSavedSmileCoinRate(activeSmileRate);
+          setSmileCoinRateInput(String(activeSmileRate));
         }
         if (settingsRes.autoSync) {
           setAutoSyncMeta(settingsRes.autoSync);
@@ -97,7 +118,13 @@ export default function AdminPriceSyncTab({
         setGames(sorted);
       }
 
-      await loadPreview({ live: false, customMargin: activeMargin, customScope: initialScope || 'all' });
+      await loadPreview({
+        live: false,
+        customMargin: activeMargin,
+        customResellerMargin: activeResellerMargin,
+        customSmileRate: activeSmileRate,
+        customScope: initialScope || 'all',
+      });
     } catch {
       // Handled upstream
     }
@@ -129,8 +156,12 @@ export default function AdminPriceSyncTab({
     setSyncingAction('schedule');
     try {
       const m = parseFloat(profitInput);
+      const rm = parseFloat(resellerProfitInput);
+      const sr = parseFloat(smileCoinRateInput);
       const payload = { enabled: nextEnabled, intervalMinutes: Number(nextInterval) || 60, runNow };
       if (!isNaN(m) && m >= 0 && m <= 500) payload.profitPercent = m;
+      if (!isNaN(rm) && rm >= 0 && rm <= 500) payload.resellerProfitPercent = rm;
+      if (!isNaN(sr) && sr >= 0) payload.smileCoinRate = sr;
 
       const res = await adminRequest(
         '/api/admin/price-sync/auto-config',
@@ -139,6 +170,8 @@ export default function AdminPriceSyncTab({
       );
       if (res.success) {
         if (res.defaultProfitPercent !== undefined) setSavedMargin(Number(res.defaultProfitPercent));
+        if (res.resellerProfitPercent !== undefined) setSavedResellerMargin(Number(res.resellerProfitPercent));
+        if (res.smileCoinRate !== undefined) setSavedSmileCoinRate(Number(res.smileCoinRate));
         if (res.autoSync) {
           lastRunRef.current = res.autoSync.lastRunAt || null;
           setAutoSyncMeta(res.autoSync);
@@ -163,34 +196,85 @@ export default function AdminPriceSyncTab({
 
   async function handleSaveMargin() {
     const val = parseFloat(profitInput);
-    if (isNaN(val) || val < 0) return showToast('Enter a valid profit percentage', 'error');
+    const resVal = parseFloat(resellerProfitInput);
+    if (isNaN(val) || val < 0) return showToast('Enter a valid customer profit percentage', 'error');
+    if (isNaN(resVal) || resVal < 0) return showToast('Enter a valid reseller profit percentage', 'error');
     try {
       const res = await adminRequest(
         '/api/admin/price-sync/save-margin',
-        { method: 'POST', body: { profitPercent: val } },
+        {
+          method: 'POST',
+          body: {
+            profitPercent: val,
+            resellerProfitPercent: resVal,
+            smileCoinRate: smileCoinRateInput !== '' ? parseFloat(smileCoinRateInput) : undefined,
+          },
+        },
         { onUnauthorized }
       );
       if (res.success) {
         setSavedMargin(val);
-        showToast(`✓ Profit margin locked at ${val}%!`, 'pink');
-        loadPreview({ live: false, customMargin: val });
+        setSavedResellerMargin(resVal);
+        if (res.smileCoinRate !== undefined) setSavedSmileCoinRate(Number(res.smileCoinRate));
+        showToast(res.message || `✓ Margins saved!`, 'pink');
+        loadPreview({ live: false, customMargin: val, customResellerMargin: resVal });
       } else {
-        showToast(res.error || 'Failed to save margin', 'error');
+        showToast(res.error || 'Failed to save margins', 'error');
       }
     } catch {
-      showToast('Error saving profit margin', 'error');
+      showToast('Error saving profit margins', 'error');
+    }
+  }
+
+  async function handleSaveSmileCoinRate() {
+    const rateNum = parseFloat(smileCoinRateInput);
+    if (isNaN(rateNum) || rateNum <= 0) {
+      return showToast('Enter a valid Smile Coin rate (USDT per 1 Smile Coin)', 'error');
+    }
+    setSyncingAction('smilerate');
+    try {
+      const res = await adminRequest(
+        '/api/admin/price-sync/smile-rate',
+        {
+          method: 'POST',
+          body: {
+            smileCoinRate: rateNum,
+            profitPercent: parseFloat(profitInput) || 1.5,
+            resellerProfitPercent: parseFloat(resellerProfitInput) || 1.5,
+            applyNow: true,
+          },
+        },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        setSavedSmileCoinRate(Number(res.smileCoinRate));
+        showToast(res.message || 'Smile Coin rate applied!', 'pink');
+        await loadPreview({ live: false, customSmileRate: res.smileCoinRate });
+        onProductsUpdated?.();
+      } else {
+        showToast(res.error || 'Failed to save Smile Coin rate', 'error');
+      }
+    } catch {
+      showToast('Error applying Smile Coin rate', 'error');
+    } finally {
+      setSyncingAction('');
     }
   }
 
   async function handleExecuteSync({ rawOnly }) {
     const margin = parseFloat(profitInput);
+    const resellerMargin = parseFloat(resellerProfitInput);
+    const scRate = smileCoinRateInput !== '' ? parseFloat(smileCoinRateInput) : undefined;
     if (!rawOnly && (isNaN(margin) || margin < 0)) {
-      return showToast('Please enter a valid profit percentage', 'error');
+      return showToast('Please enter a valid customer profit percentage', 'error');
+    }
+    if (!rawOnly && (isNaN(resellerMargin) || resellerMargin < 0)) {
+      return showToast('Please enter a valid reseller profit percentage', 'error');
     }
     const scopeName = scope === 'all' ? 'All Products' : games.find((g) => g.id === scope)?.name || scope;
     const msg = rawOnly
-      ? `Fetch live Topix rates and update only Raw Price for ${scopeName}?`
-      : `Fetch live Topix rates AND apply +${margin}% profit margin to ${scopeName}?`;
+      ? `Fetch live Topix / Smile Coin base rates and update only Raw Price for ${scopeName}?`
+      : `Sync base rates AND apply Customer +${margin}% / Reseller +${resellerMargin}% to ${scopeName}?`;
     if (!window.confirm(msg)) return;
 
     setSyncingAction(rawOnly ? 'raw' : 'live');
@@ -202,6 +286,8 @@ export default function AdminPriceSyncTab({
           method: 'POST',
           body: {
             profitPercent: rawOnly ? undefined : margin,
+            resellerProfitPercent: rawOnly ? undefined : resellerMargin,
+            smileCoinRate: !isNaN(scRate) ? scRate : undefined,
             gameId: scope,
             rawOnly,
             live: true,
@@ -211,29 +297,33 @@ export default function AdminPriceSyncTab({
       );
       if (res.success) {
         showToast(res.message, 'pink');
-        if (!rawOnly) setSavedMargin(margin);
+        if (!rawOnly) {
+          setSavedMargin(margin);
+          setSavedResellerMargin(resellerMargin);
+        }
+        if (res.smileCoinRate !== undefined) setSavedSmileCoinRate(Number(res.smileCoinRate));
         if (res.autoSync) {
           lastRunRef.current = res.autoSync.lastRunAt || null;
           setAutoSyncMeta(res.autoSync);
         }
         setAlertBox({
           ok: true,
-          title: rawOnly ? 'Raw Prices Updated!' : 'Live Topix Sync Applied!',
-          text: `${res.message} (${res.liveMatchedCount || 0} matched, ${res.rawChangedCount || 0} changed)`,
+          title: rawOnly ? 'Raw Prices Updated!' : 'Customer & Reseller Rates Synced!',
+          text: `${res.message} (${res.liveMatchedCount || 0} live Topix, ${res.rawChangedCount || 0} raw changes)`,
         });
         if (Array.isArray(res.preview)) {
           setPreviewItems(res.preview);
-          setPreviewMetaNote(`${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Calculated from Raw Price`);
+          setPreviewMetaNote(`Customer +${margin}% • Reseller +${resellerMargin}% (${res.rawChangedCount || 0} base changes)`);
         } else {
           loadPreview({ live: false });
         }
         onProductsUpdated?.();
       } else {
-        setAlertBox({ ok: false, title: 'Sync Error', text: res.error || 'Failed to sync Topix rates' });
-        showToast(res.error || 'Failed to sync Topix rates', 'error');
+        setAlertBox({ ok: false, title: 'Sync Error', text: res.error || 'Failed to sync rates' });
+        showToast(res.error || 'Failed to sync rates', 'error');
       }
     } catch {
-      showToast('Network error executing Topix rate sync', 'error');
+      showToast('Network error executing rate sync', 'error');
     } finally {
       setSyncingAction('');
     }
@@ -305,20 +395,65 @@ export default function AdminPriceSyncTab({
         </div>
       </div>
 
+      {/* Smile.One Coin Rate Card */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <div>
+            <h3>🪙 Smile.One Coin Exchange Rate</h3>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+              Saved Rate: <strong style={{ color: 'var(--forest-green)' }}>1 Smile Coin = {savedSmileCoinRate > 0 ? savedSmileCoinRate : 'Not Set'} USDT</strong>{' '}
+              • Formula: (Smile Coin Rate × Product Rate) + Profit %
+            </span>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div style={{ minWidth: 220, flex: 1 }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>
+              Add Rate for 1 Smile Coin (USDT)
+            </label>
+            <input
+              type="number"
+              step="0.0001"
+              min="0"
+              className="subpage-input"
+              placeholder="e.g. 0.0185"
+              value={smileCoinRateInput}
+              onChange={(e) => setSmileCoinRateInput(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="neu-btn"
+            onClick={() => loadPreview({ live: false, customSmileRate: smileCoinRateInput })}
+          >
+            Preview Formula
+          </button>
+          <button
+            type="button"
+            className="neu-btn pink-btn"
+            disabled={syncingAction === 'smilerate'}
+            onClick={handleSaveSmileCoinRate}
+          >
+            {syncingAction === 'smilerate' ? '⏳ Updating...' : '💾 Save & Apply Smile Coin Rate'}
+          </button>
+        </div>
+      </div>
+
       {/* Profit Margin & Sync Actions */}
       <div className="admin-card">
         <div className="admin-card-head">
           <div>
-            <h3>💹 Margin &amp; Sync Controls</h3>
+            <h3>💹 Customer &amp; Reseller Margins</h3>
             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              Saved Default Margin: <strong style={{ color: 'var(--forest-green)' }}>{savedMargin}%</strong>
+              Customer: <strong style={{ color: 'var(--forest-green)' }}>+{savedMargin}%</strong> • Reseller:{' '}
+              <strong style={{ color: '#0F766E' }}>+{savedResellerMargin}%</strong>
             </span>
           </div>
           <span className="admin-pill">{previewItems.length} items</span>
         </div>
 
         <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: '0.9rem' }}>
-          <div style={{ minWidth: 220, flex: 1 }}>
+          <div style={{ minWidth: 200, flex: 1 }}>
             <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>Target Scope</label>
             <select
               className="subpage-select"
@@ -335,15 +470,27 @@ export default function AdminPriceSyncTab({
             </select>
           </div>
 
-          <div style={{ width: 150 }}>
-            <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>Profit Margin (%)</label>
+          <div style={{ width: 155 }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>Customer Profit (%)</label>
             <input
               type="number"
-              step="0.5"
+              step="0.1"
               min="0"
               className="subpage-input"
               value={profitInput}
               onChange={(e) => setProfitInput(e.target.value)}
+            />
+          </div>
+
+          <div style={{ width: 155 }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>Reseller Profit (%)</label>
+            <input
+              type="number"
+              step="0.1"
+              min="0"
+              className="subpage-input"
+              value={resellerProfitInput}
+              onChange={(e) => setResellerProfitInput(e.target.value)}
             />
           </div>
 
@@ -375,6 +522,7 @@ export default function AdminPriceSyncTab({
         </div>
 
         <div className="filter-pills-row" style={{ marginBottom: '0.9rem' }}>
+          <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', marginRight: 4 }}>Customer Presets:</span>
           {PRESET_MARGINS.map((p) => (
             <button
               key={p}
@@ -416,18 +564,17 @@ export default function AdminPriceSyncTab({
               <tr>
                 <th>Game</th>
                 <th>Package</th>
-                <th>Raw Rate</th>
-                <th>Current Retail</th>
-                <th>Margin</th>
-                <th>New Retail</th>
-                <th>Profit</th>
+                <th>Base Cost (USDT)</th>
+                <th>Normal Customer (+{profitInput || 0}%)</th>
+                <th>Reseller (+{resellerProfitInput || 0}%)</th>
+                <th>Cust Profit</th>
                 <th>Diff</th>
               </tr>
             </thead>
             <tbody>
               {previewItems.length === 0 ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
                     No products found for this scope.
                   </td>
                 </tr>
@@ -440,22 +587,28 @@ export default function AdminPriceSyncTab({
                       <td>
                         <strong style={{ color: 'var(--forest-green)' }}>{item.gameName}</strong>
                         <div className="mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                          {item.gameId}{item.topixCode ? ` (${item.topixCode})` : ''}
+                          {item.gameId} • {item.apiProvider || 'topix'}
                         </div>
                       </td>
                       <td>
                         <strong>{item.packageName}</strong>{' '}
                         <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>({item.denom})</span>
+                        {item.coinRate ? (
+                          <div style={{ fontSize: '0.7rem', color: '#0F766E' }}>
+                            Product Rate: {Number(item.coinRate).toFixed(2)} SC
+                          </div>
+                        ) : null}
                       </td>
                       <td>
                         <strong className="mono" style={{ color: 'var(--forest-green)' }}>{rawPrice.toFixed(4)}</strong>{' '}
                         <span className="status-badge" style={{ fontSize: '0.65rem' }}>
-                          {item.rawSource === 'topix_live' ? 'Live' : 'Stored'}
+                          {item.rawSource === 'topix_live' ? 'Live' : item.rawSource === 'smile_coin_formula' ? 'SC×Rate' : 'Stored'}
                         </span>
                       </td>
-                      <td>{Number(item.currentPrice).toFixed(2)}</td>
-                      <td style={{ color: '#059669', fontWeight: 700 }}>+{profitInput || 0}%</td>
                       <td><strong>{Number(item.newPrice).toFixed(2)} USDT</strong></td>
+                      <td style={{ color: '#0F766E', fontWeight: 700 }}>
+                        {Number(item.newResellerPrice ?? item.newPrice).toFixed(2)} USDT
+                      </td>
                       <td style={{ color: '#059669', fontWeight: 700 }}>
                         {Number(item.profitAmount) >= 0 ? '+' : ''}{Number(item.profitAmount).toFixed(2)}
                       </td>

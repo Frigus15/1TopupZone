@@ -128,6 +128,25 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
     }
   }
 
+  async function handleChangeRole(u, nextRole) {
+    try {
+      const res = await adminRequest(
+        `/api/admin/users/${encodeURIComponent(u.id)}/role`,
+        { method: 'PATCH', body: { role: nextRole } },
+        { onUnauthorized }
+      );
+      if (res.success) {
+        showToast(res.message || `Tier updated to ${nextRole}`, 'pink');
+        loadUsers();
+        onUserChanged?.();
+      } else {
+        showToast(res.error || 'Failed to update role', 'error');
+      }
+    } catch {
+      showToast('Network error updating user tier', 'error');
+    }
+  }
+
   async function handleToggleStatus(u) {
     const isSusp = (u.status || '').toLowerCase() === 'suspended';
     const next = isSusp ? 'Active' : 'Suspended';
@@ -214,7 +233,19 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
                       <td>
                         <span className={`status-badge ${isSusp ? 'status-Cancelled' : ''}`}>{u.status || 'Active'}</span>
                       </td>
-                      <td style={{ fontSize: '0.78rem', fontWeight: 700 }}>{u.role || 'Customer'}</td>
+                      <td>
+                        <select
+                          className="action-btn-sm"
+                          style={{ fontWeight: 700 }}
+                          value={u.role || 'Customer'}
+                          onChange={(e) => handleChangeRole(u, e.target.value)}
+                          title="Assign Customer vs Reseller Tier"
+                        >
+                          <option value="Customer">Customer</option>
+                          <option value="Reseller">Reseller</option>
+                          <option value="VIP">VIP</option>
+                        </select>
+                      </td>
                       <td style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                         {new Date(u.createdAt || Date.now()).toLocaleDateString()}
                       </td>

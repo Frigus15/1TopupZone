@@ -168,7 +168,7 @@ function isUpstreamMediaUrl(rawUrl) {
 }
 
 // Customer-facing catalog sanitizer (hides upstream supplier URLs, codes & wholesale margins)
-function sanitizeGameForCustomer(game) {
+function sanitizeGameForCustomer(game, { isReseller = false } = {}) {
   if (!game) return game;
   const obj = typeof game.toObject === 'function' ? game.toObject() : { ...game };
   const safeId = encodeURIComponent(String(obj.id || '').trim());
@@ -182,12 +182,24 @@ function sanitizeGameForCustomer(game) {
     obj.packages = obj.packages.map(pkg => {
       if (!pkg) return pkg;
       const p = { ...pkg };
+      if (isReseller && p.resellerPrice !== undefined && p.resellerPrice !== null && Number(p.resellerPrice) > 0) {
+        p.price = parseFloat(Number(p.resellerPrice).toFixed(2));
+      }
+      delete p.coinRate;
       delete p.rawPrice;
       delete p.rawUpdatedAt;
       delete p.basePrice;
       delete p.profitPercent;
+      delete p.resellerPrice;
+      delete p.resellerProfitPercent;
       return p;
     });
+    if (obj.packages.length > 0) {
+      obj.startingPrice = Math.min(...obj.packages.map(p => Number(p.price) || 0.99));
+    }
+  }
+  if (isReseller) {
+    obj.pricingTier = 'reseller';
   }
   delete obj.topixGameCode;
   delete obj.apiProvider;
@@ -593,7 +605,7 @@ const CLIENT_INDEX_HTML = path.join(CLIENT_DIST_DIR, 'index.html');
 const HAS_CLIENT_BUILD = () => fs.existsSync(CLIENT_INDEX_HTML);
 
 // Protect Admin Panel route when ADMIN_EMAIL is configured in .env
-app.get(['/admin.html', '/admin'], async (req, res) => {
+app.get(['/admin.html', '/admin', '/admin/*'], async (req, res) => {
   const adminEntry = HAS_CLIENT_BUILD() ? CLIENT_INDEX_HTML : path.join(__dirname, 'public', 'admin.html');
   const allowed = getAllowedAdminEmails();
   if (allowed.size === 0) {
@@ -1264,6 +1276,18 @@ app.patch('/api/admin/users/:userId/status', requireAdminAuth, async (req, res) 
   }
 });
 
+// 8C-2. Admin Update Customer Tier / Role (Customer / Reseller / VIP)
+app.patch('/api/admin/users/:userId/role', requireAdminAuth, async (req, res) => {
+  try {
+    const { role } = req.body;
+    const updated = await db.updateUserRole(req.params.userId.trim(), role || 'Customer');
+    if (!updated) return res.status(404).json({ success: false, error: 'User not found' });
+    res.json({ success: true, message: `User tier changed to ${updated.role}`, user: updated });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 // 8D. Admin User Transaction History & Order Stats
 app.get('/api/admin/users/:userId/transactions', requireAdminAuth, async (req, res) => {
   try {
@@ -1897,7 +1921,7 @@ app.delete('/api/admin/games/:id', requireAdminAuth, async (req, res) => {
 app.post('/api/admin/games/:id/packages', requireAdminAuth, async (req, res) => {
   try {
     const gameId = req.params.id.trim();
-    const { name, denom, amount, price, rawPrice, basePrice, profitPercent, discount } = req.body;
+    const { name, denom, amount, price, rawPrice, coinRate, basePrice, profitPercent, resellerPrice, resellerProfitPercent, discount } = req.body;
     if (!name || isNaN(Number(price))) {
       return res.status(400).json({ success: false, error: 'Package Name and valid price are required' });
     }
@@ -1910,8 +1934,11 @@ app.post('/api/admin/games/:id/packages', requireAdminAuth, async (req, res) => 
       amount: Number(amount) || 100,
       price: Number(price),
       rawPrice: rawVal,
+      coinRate: coinRate !== undefined && coinRate !== null ? Number(coinRate) : null,
       basePrice: rawVal,
-      profitPercent: (profitPercent !== undefined && profitPercent !== null) ? Number(profitPercent) : 15,
+      profitPercent: (profitPercent !== undefined && profitPercent !== null) ? Number(profitPercent) : 1.5,
+      resellerPrice: resellerPrice !== undefined && resellerPrice !== null ? Number(resellerPrice) : null,
+      resellerProfitPercent: resellerProfitPercent !== undefined && resellerProfitPercent !== null ? Number(resellerProfitPercent) : null,
       discount: discount || null
     });
     if (!updated) {
@@ -2397,6 +2424,8 @@ let isAutoRateSyncRunning = false;
 async function runLiveTopixRateSync({
   gameId = 'all',
   profitPercent = null,
+  resellerProfitPercent = null,
+  smileCoinRate = null,
   actor = 'Admin',
   trigger = 'manual',
   persist = true,
@@ -2405,7 +2434,15 @@ async function runLiveTopixRateSync({
 } = {}) {
   const margin = (profitPercent !== null && profitPercent !== undefined && !isNaN(parseFloat(profitPercent)))
     ? parseFloat(profitPercent)
-    : (Number(await db.getSetting('defaultProfitPercent', 15)) || 0);
+    : (Number(await db.getSetting('defaultProfitPercent', 1.5)) || 0);
+
+  const resellerMargin = (resellerProfitPercent !== null && resellerProfitPercent !== undefined && !isNaN(parseFloat(resellerProfitPercent)))
+    ? parseFloat(resellerProfitPercent)
+    : Number(await db.getSetting('resellerProfitPercent', margin));
+
+  const effectiveSmileCoinRate = (smileCoinRate !== null && smileCoinRate !== undefined && !isNaN(Number(smileCoinRate)))
+    ? Number(smileCoinRate)
+    : Number(await db.getSetting('smileCoinRate', 0));
 
   const scopeGameId = gameId && gameId !== 'all' ? String(gameId).trim().toLowerCase() : 'all';
   const targetGames = scopeGameId === 'all'
@@ -2420,6 +2457,8 @@ async function runLiveTopixRateSync({
     const syncResult = await db.syncCatalogWithTopixRates({
       gameId: scopeGameId,
       profitPercent: margin,
+      resellerProfitPercent: resellerMargin,
+      smileCoinRate: effectiveSmileCoinRate,
       pricelistsByGameId: fetchResult.pricelistsByGameId,
       updateRetailPrices
     });
@@ -2433,6 +2472,8 @@ async function runLiveTopixRateSync({
       failedCodes: fetchResult.failedCodes,
       rateLimited: Boolean(fetchResult.rateLimited),
       profitPercent: margin,
+      resellerProfitPercent: resellerMargin,
+      smileCoinRate: effectiveSmileCoinRate,
       updateRetailPrices,
       syncedAt: syncResult.syncedAt
     };
@@ -2474,25 +2515,36 @@ async function runLiveTopixRateSync({
     };
   }
 
-  // Side-effect-free live preview using Topix API rates -> rawPrice column
+  // Side-effect-free live preview using Topix API rates or Smile.One Coin formula -> rawPrice column
   const preview = [];
   let liveMatchedCount = 0;
   let rawChangedCount = 0;
 
   for (const g of targetGames) {
     if (!g || !Array.isArray(g.packages)) continue;
+    const isSmileOne = String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone';
     const cleanId = String(g.id).trim().toLowerCase();
     const topixKey = g.topixGameCode ? String(g.topixGameCode).trim().toLowerCase() : null;
-    const pricelist = fetchResult.pricelistsByGameId[cleanId] || (topixKey ? fetchResult.pricelistsByGameId[topixKey] : null) || null;
+    const pricelist = (!isSmileOne && (fetchResult.pricelistsByGameId[cleanId] || (topixKey ? fetchResult.pricelistsByGameId[topixKey] : null))) || null;
 
     for (const p of g.packages) {
       const previousRaw = db.resolvePackageRawPrice(p);
       const match = pricelist ? db.findWholesaleMatch(p, pricelist) : null;
+      const coinRate = (p.coinRate !== undefined && p.coinRate !== null && Number(p.coinRate) > 0)
+        ? db.normalizeRawRate(p.coinRate)
+        : null;
       let rawPrice = previousRaw;
       let rawSource = 'stored_fallback';
       let rawChanged = false;
 
-      if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
+      if (isSmileOne) {
+        if (coinRate && effectiveSmileCoinRate > 0) {
+          rawPrice = db.normalizeRawRate(effectiveSmileCoinRate * coinRate);
+          rawSource = 'smile_coin_formula';
+          rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
+          if (rawChanged) rawChangedCount++;
+        }
+      } else if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
         rawPrice = db.normalizeRawRate(match.rawPrice);
         rawSource = 'topix_live';
         rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
@@ -2501,26 +2553,37 @@ async function runLiveTopixRateSync({
       }
 
       const currentPrice = Number(p.price) || rawPrice;
+      const currentResellerPrice = (p.resellerPrice !== undefined && p.resellerPrice !== null && Number(p.resellerPrice) > 0)
+        ? Number(p.resellerPrice)
+        : currentPrice;
       const newPrice = db.computeRetailFromRaw(rawPrice, margin);
+      const newResellerPrice = db.computeRetailFromRaw(rawPrice, resellerMargin);
       const profitAmount = Number((newPrice - rawPrice).toFixed(2));
+      const resellerProfitAmount = Number((newResellerPrice - rawPrice).toFixed(2));
       const priceDiff = Number((newPrice - currentPrice).toFixed(2));
 
       preview.push({
         gameId: g.id,
         gameName: g.name,
+        apiProvider: g.apiProvider || 'topix',
         topixCode: g.topixGameCode || null,
         packageId: p.id,
         packageName: p.name,
         denom: p.denom,
+        coinRate,
         rawPrice,
         previousRawPrice: previousRaw,
         rawSource,
         rawChanged,
         basePrice: rawPrice,
         currentPrice: Number(currentPrice.toFixed(2)),
+        currentResellerPrice: Number(currentResellerPrice.toFixed(2)),
         profitPercent: margin,
+        resellerProfitPercent: resellerMargin,
         newPrice,
+        newResellerPrice,
         profitAmount,
+        resellerProfitAmount,
         priceDiff
       });
     }
@@ -2528,6 +2591,8 @@ async function runLiveTopixRateSync({
 
   return {
     profitPercent: margin,
+    resellerProfitPercent: resellerMargin,
+    smileCoinRate: effectiveSmileCoinRate,
     scope: scopeGameId,
     totalItems: preview.length,
     liveMatchedCount,
@@ -2606,14 +2671,18 @@ async function rescheduleAutoRateSync() {
   return cfg;
 }
 
-// 1. Get Price Sync Settings (Default profit margin % & auto-rate scheduler status)
+// 1. Get Price Sync Settings (Customer & Reseller profit %, Smile Coin Rate, auto-rate scheduler)
 app.get('/api/admin/price-sync/settings', requireAdminAuth, async (req, res) => {
   try {
-    const defaultProfitPercent = await db.getSetting('defaultProfitPercent', 15);
+    const defaultProfitPercent = await db.getSetting('defaultProfitPercent', 1.5);
+    const resellerProfitPercent = await db.getSetting('resellerProfitPercent', Number(defaultProfitPercent));
+    const smileCoinRate = await db.getSetting('smileCoinRate', 0);
     const autoSync = await getAutoSyncConfig();
     res.json({
       success: true,
       defaultProfitPercent: Number(defaultProfitPercent),
+      resellerProfitPercent: Number(resellerProfitPercent),
+      smileCoinRate: Number(smileCoinRate),
       topixConfigured: Boolean(TOPIX_CONFIG.apiKey),
       autoSync
     });
@@ -2629,11 +2698,23 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
     const intervalMinutes = clampAutoSyncMinutes(req.body.intervalMinutes);
     const runNow = Boolean(req.body.runNow);
 
-    // Optional profitPercent passed with schedule save so auto-calculator uses exact active margin
+    // Optional margins/coinRate passed with schedule save so auto-calculator uses exact active rates
     if (req.body.profitPercent !== undefined && req.body.profitPercent !== null) {
       const parsedMargin = parseFloat(req.body.profitPercent);
       if (!isNaN(parsedMargin) && parsedMargin >= 0 && parsedMargin <= 500) {
         await db.setSetting('defaultProfitPercent', parsedMargin);
+      }
+    }
+    if (req.body.resellerProfitPercent !== undefined && req.body.resellerProfitPercent !== null) {
+      const parsedReseller = parseFloat(req.body.resellerProfitPercent);
+      if (!isNaN(parsedReseller) && parsedReseller >= 0 && parsedReseller <= 500) {
+        await db.setSetting('resellerProfitPercent', parsedReseller);
+      }
+    }
+    if (req.body.smileCoinRate !== undefined && req.body.smileCoinRate !== null && req.body.smileCoinRate !== '') {
+      const parsedCoin = parseFloat(req.body.smileCoinRate);
+      if (!isNaN(parsedCoin) && parsedCoin >= 0) {
+        await db.setSetting('smileCoinRate', db.normalizeRawRate(parsedCoin, 0));
       }
     }
 
@@ -2658,23 +2739,27 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
 
     await rescheduleAutoRateSync();
     const finalAutoConfig = await getAutoSyncConfig();
-    const activeMargin = Number(await db.getSetting('defaultProfitPercent', 15));
+    const activeMargin = Number(await db.getSetting('defaultProfitPercent', 1.5));
+    const activeResellerMargin = Number(await db.getSetting('resellerProfitPercent', activeMargin));
+    const activeSmileCoinRate = Number(await db.getSetting('smileCoinRate', 0));
 
     await db.logAuditEvent({
       action: 'AUTO_RATE_SYNC_CONFIG',
       category: 'Prices',
       actor: req.admin?.email || req.admin?.username || 'Admin',
-      details: `${enabled ? 'Enabled' : 'Disabled'} automatic Topix live rate updates (every ${intervalMinutes} min at +${activeMargin}%)`
+      details: `${enabled ? 'Enabled' : 'Disabled'} automatic rate updates (every ${intervalMinutes} min, customer +${activeMargin}%, reseller +${activeResellerMargin}%)`
     });
 
     res.json({
       success: true,
       message: enabled
         ? (syncSummary
-          ? `Auto rate updater enabled (every ${intervalMinutes}m at +${activeMargin}%) & synced ${syncSummary.liveMatchedCount || 0} live rates!`
-          : `Auto rate updater active! Runs every ${intervalMinutes}m using +${activeMargin}% margin.`)
+          ? `Auto rate updater enabled (every ${intervalMinutes}m at +${activeMargin}% / Reseller +${activeResellerMargin}%) & synced ${syncSummary.liveMatchedCount || 0} live rates!`
+          : `Auto rate updater active! Runs every ${intervalMinutes}m.`)
         : 'Automatic rate updates paused.',
       defaultProfitPercent: activeMargin,
+      resellerProfitPercent: activeResellerMargin,
+      smileCoinRate: activeSmileCoinRate,
       syncResult: syncSummary,
       autoSync: finalAutoConfig
     });
@@ -2683,38 +2768,117 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
   }
 });
 
-// 2. Save Default Profit Margin % (Keeps it locked until changed)
+// 2. Save Customer & Reseller Profit Margins + Smile Coin Rate
 app.post('/api/admin/price-sync/save-margin', requireAdminAuth, async (req, res) => {
   try {
     const margin = parseFloat(req.body.profitPercent);
     if (isNaN(margin) || margin < 0 || margin > 500) {
-      return res.status(400).json({ success: false, error: 'Please enter a valid profit percentage (0 to 500).' });
+      return res.status(400).json({ success: false, error: 'Please enter a valid customer profit percentage (0 to 500).' });
+    }
+    await db.setSetting('defaultProfitPercent', margin);
+
+    let resellerMargin = Number(await db.getSetting('resellerProfitPercent', margin));
+    if (req.body.resellerProfitPercent !== undefined && req.body.resellerProfitPercent !== null && req.body.resellerProfitPercent !== '') {
+      const parsedReseller = parseFloat(req.body.resellerProfitPercent);
+      if (isNaN(parsedReseller) || parsedReseller < 0 || parsedReseller > 500) {
+        return res.status(400).json({ success: false, error: 'Please enter a valid reseller profit percentage (0 to 500).' });
+      }
+      resellerMargin = parsedReseller;
+      await db.setSetting('resellerProfitPercent', resellerMargin);
     }
 
-    await db.setSetting('defaultProfitPercent', margin);
+    let smileRate = Number(await db.getSetting('smileCoinRate', 0));
+    if (req.body.smileCoinRate !== undefined && req.body.smileCoinRate !== null && req.body.smileCoinRate !== '') {
+      const parsedCoin = parseFloat(req.body.smileCoinRate);
+      if (isNaN(parsedCoin) || parsedCoin < 0) {
+        return res.status(400).json({ success: false, error: 'Please enter a valid Smile Coin rate (0 or higher).' });
+      }
+      smileRate = db.normalizeRawRate(parsedCoin, 0);
+      await db.setSetting('smileCoinRate', smileRate);
+    }
+
     res.json({
       success: true,
-      message: `Profit margin locked at ${margin}%! Both manual and hourly Topix auto-updates will use +${margin}%.`,
-      defaultProfitPercent: margin
+      message: `Rates locked! Customer +${margin}%, Reseller +${resellerMargin}%${smileRate > 0 ? `, 1 Smile Coin = ${smileRate} USDT` : ''}.`,
+      defaultProfitPercent: margin,
+      resellerProfitPercent: resellerMargin,
+      smileCoinRate: smileRate
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 3. Price Sync Preview (Fetches live Topix rates -> rawPrice column -> profit % preview)
+// 2B. Save & Apply Smile Coin Rate (updates Smile.One prices across catalog)
+app.post('/api/admin/price-sync/smile-rate', requireAdminAuth, async (req, res) => {
+  try {
+    const rateNum = parseFloat(req.body.smileCoinRate);
+    if (isNaN(rateNum) || rateNum <= 0) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid positive Smile Coin rate (in USDT per 1 Smile Coin).' });
+    }
+    const normalizedRate = db.normalizeRawRate(rateNum, 0.01);
+    await db.setSetting('smileCoinRate', normalizedRate);
+
+    const custMargin = req.body.profitPercent !== undefined && req.body.profitPercent !== null
+      ? parseFloat(req.body.profitPercent)
+      : Number(await db.getSetting('defaultProfitPercent', 1.5));
+    const resMargin = req.body.resellerProfitPercent !== undefined && req.body.resellerProfitPercent !== null
+      ? parseFloat(req.body.resellerProfitPercent)
+      : Number(await db.getSetting('resellerProfitPercent', custMargin));
+
+    let appliedSummary = null;
+    if (req.body.applyNow !== false) {
+      const allGames = await db.getGames(true);
+      const smileGames = allGames.filter(g => String(g.apiProvider || 'topix').toLowerCase() === 'smileone');
+      let updatedCount = 0;
+      for (const g of smileGames) {
+        const resSync = await db.syncCatalogWithTopixRates({
+          gameId: g.id,
+          profitPercent: isNaN(custMargin) ? 1.5 : custMargin,
+          resellerProfitPercent: isNaN(resMargin) ? custMargin : resMargin,
+          smileCoinRate: normalizedRate,
+          pricelistsByGameId: {},
+          updateRetailPrices: true
+        });
+        updatedCount += resSync.updatedCount || 0;
+      }
+      appliedSummary = { smileGamesCount: smileGames.length, updatedCount };
+    }
+
+    res.json({
+      success: true,
+      smileCoinRate: normalizedRate,
+      appliedSummary,
+      message: appliedSummary
+        ? `Saved 1 Smile Coin = ${normalizedRate} USDT and recalculated ${appliedSummary.updatedCount} Smile.One packages across ${appliedSummary.smileGamesCount} product(s)!`
+        : `Saved 1 Smile Coin = ${normalizedRate} USDT!`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 3. Price Sync Preview (Fetches live Topix rates + Smile Coin formula -> Customer & Reseller preview)
 app.get('/api/admin/price-sync/preview', requireAdminAuth, async (req, res) => {
   try {
-    const margin = parseFloat(req.query.profitPercent !== undefined ? req.query.profitPercent : '15');
+    const margin = parseFloat(req.query.profitPercent !== undefined ? req.query.profitPercent : await db.getSetting('defaultProfitPercent', 1.5));
     if (isNaN(margin) || margin < 0) {
-      return res.status(400).json({ success: false, error: 'Valid profit percentage is required' });
+      return res.status(400).json({ success: false, error: 'Valid customer profit percentage is required' });
     }
+    const resellerMargin = req.query.resellerProfitPercent !== undefined
+      ? parseFloat(req.query.resellerProfitPercent)
+      : Number(await db.getSetting('resellerProfitPercent', margin));
+    const smileCoinRate = req.query.smileCoinRate !== undefined && req.query.smileCoinRate !== ''
+      ? parseFloat(req.query.smileCoinRate)
+      : null;
 
     const scopeGameId = req.query.gameId && req.query.gameId !== 'all' ? req.query.gameId.trim().toLowerCase() : 'all';
     const live = req.query.live !== '0';
     const result = await runLiveTopixRateSync({
       gameId: scopeGameId,
       profitPercent: margin,
+      resellerProfitPercent: isNaN(resellerMargin) ? margin : resellerMargin,
+      smileCoinRate: (smileCoinRate !== null && !isNaN(smileCoinRate)) ? smileCoinRate : null,
       persist: false,
       live
     });
@@ -2728,25 +2892,44 @@ app.get('/api/admin/price-sync/preview', requireAdminAuth, async (req, res) => {
   }
 });
 
-// 4. Commit Live Topix Rate Sync (Fetches Topix API -> writes rawPrice column -> calculates Profit % retail price)
+// 4. Commit Live Rate Sync (Topix API + Smile.One Coin formula -> Customer & Reseller prices)
 app.post('/api/admin/price-sync', requireAdminAuth, async (req, res) => {
   try {
     const rawMargin = req.body.profitPercent;
-    const margin = rawMargin !== undefined && rawMargin !== null ? parseFloat(rawMargin) : Number(await db.getSetting('defaultProfitPercent', 15));
+    const margin = rawMargin !== undefined && rawMargin !== null ? parseFloat(rawMargin) : Number(await db.getSetting('defaultProfitPercent', 1.5));
 
     if (isNaN(margin) || margin < 0) {
-      return res.status(400).json({ success: false, error: 'Please enter a valid profit margin percentage (e.g. 15 for 15%).' });
+      return res.status(400).json({ success: false, error: 'Please enter a valid customer profit margin percentage (e.g. 1.5).' });
     }
+
+    const rawReseller = req.body.resellerProfitPercent;
+    const resellerMargin = (rawReseller !== undefined && rawReseller !== null && rawReseller !== '')
+      ? parseFloat(rawReseller)
+      : Number(await db.getSetting('resellerProfitPercent', margin));
+    if (isNaN(resellerMargin) || resellerMargin < 0) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid reseller profit margin percentage.' });
+    }
+
+    const rawSmileRate = req.body.smileCoinRate;
+    const smileCoinRate = (rawSmileRate !== undefined && rawSmileRate !== null && rawSmileRate !== '')
+      ? parseFloat(rawSmileRate)
+      : null;
 
     const rawOnly = Boolean(req.body.rawOnly);
     if (!rawOnly) {
       await db.setSetting('defaultProfitPercent', margin);
+      await db.setSetting('resellerProfitPercent', resellerMargin);
+    }
+    if (smileCoinRate !== null && !isNaN(smileCoinRate) && smileCoinRate >= 0) {
+      await db.setSetting('smileCoinRate', db.normalizeRawRate(smileCoinRate, 0));
     }
 
     const scopeGameId = req.body.gameId && req.body.gameId !== 'all' ? String(req.body.gameId).trim().toLowerCase() : 'all';
     const result = await runLiveTopixRateSync({
       gameId: scopeGameId,
       profitPercent: margin,
+      resellerProfitPercent: resellerMargin,
+      smileCoinRate: (smileCoinRate !== null && !isNaN(smileCoinRate)) ? smileCoinRate : null,
       actor: req.admin?.email || req.admin?.username || 'Admin',
       trigger: rawOnly ? 'manual_raw_fetch' : 'manual_price_sync',
       persist: true,
@@ -2756,8 +2939,8 @@ app.post('/api/admin/price-sync', requireAdminAuth, async (req, res) => {
 
     const targetName = scopeGameId !== 'all' ? (await db.getGame(scopeGameId))?.name || scopeGameId : 'all products';
     const msg = rawOnly
-      ? `Fetched ${result.liveMatchedCount} live Topix rates into Raw Price column (${result.rawChangedCount} changed) across ${targetName}!`
-      : `Fetched ${result.liveMatchedCount} live Topix Raw Prices and updated ${result.updatedPackagesCount} retail prices for ${targetName} at +${margin}% profit!`;
+      ? `Synced raw base rates across ${targetName} (${result.rawChangedCount} changed)!`
+      : `Updated ${result.updatedPackagesCount} package rates for ${targetName} (Customer +${margin}%, Reseller +${resellerMargin}%)!`;
 
     res.json({
       success: true,
@@ -3149,16 +3332,21 @@ app.get('/api/media/game/:id', async (req, res) => {
   }
 });
 
-// 1. Get Game Catalog + Admin Categories (Dynamic from Database, 100% White-Label)
+// 1. Get Game Catalog + Admin Categories (Dynamic from Database, 100% White-Label, Tier-Aware)
 app.get('/api/games', async (req, res) => {
   const { category, search } = req.query;
-  const [allGames, settings] = await Promise.all([db.getGames(), db.getAllSettings()]);
+  const [allGames, settings, auth] = await Promise.all([
+    db.getGames(),
+    db.getAllSettings(),
+    getCustomerFromRequest(req).catch(() => null)
+  ]);
+  const isReseller = Boolean(auth && String(auth.user?.role || '').toLowerCase() === 'reseller');
   const customCategories = Array.isArray(settings.custom_categories)
     ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
     : [];
 
   let results = allGames.map(g => {
-    const clean = sanitizeGameForCustomer(g);
+    const clean = sanitizeGameForCustomer(g, { isReseller });
     clean.isTrending = Boolean(g.isTrending);
     clean.category = resolveStoreCategory(g.category, customCategories);
     return clean;
@@ -3183,24 +3371,30 @@ app.get('/api/games', async (req, res) => {
   res.json({
     success: true,
     total: results.length,
+    pricingTier: isReseller ? 'reseller' : 'standard',
     categories: customCategories,
     games: results
   });
 });
 
-// 2. Get Single Game Details (Dynamic from Database, 100% White-Label)
+// 2. Get Single Game Details (Dynamic from Database, 100% White-Label, Tier-Aware)
 app.get('/api/games/:id', async (req, res) => {
-  const [game, settings] = await Promise.all([db.getGame(req.params.id), db.getAllSettings()]);
+  const [game, settings, auth] = await Promise.all([
+    db.getGame(req.params.id),
+    db.getAllSettings(),
+    getCustomerFromRequest(req).catch(() => null)
+  ]);
   if (!game) {
     return res.status(404).json({ success: false, error: 'Game not found' });
   }
+  const isReseller = Boolean(auth && String(auth.user?.role || '').toLowerCase() === 'reseller');
   const customCategories = Array.isArray(settings.custom_categories)
     ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
     : [];
-  const clean = sanitizeGameForCustomer(game);
+  const clean = sanitizeGameForCustomer(game, { isReseller });
   clean.isTrending = Boolean(game.isTrending);
   clean.category = resolveStoreCategory(game.category, customCategories);
-  res.json({ success: true, game: clean });
+  res.json({ success: true, pricingTier: isReseller ? 'reseller' : 'standard', game: clean });
 });
 
 // 3. User Validation API (/api/player/verify & /api/verify-id)
@@ -3670,7 +3864,11 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
       return res.status(400).json({ success: false, error: `${charField ? charField.label : 'Character Name'} is required` });
     }
 
-    const baseAmount = parseFloat(Number(pack.price).toFixed(2));
+    const isReseller = String(req.user?.role || '').toLowerCase() === 'reseller';
+    const unitPrice = (isReseller && pack.resellerPrice !== undefined && pack.resellerPrice !== null && Number(pack.resellerPrice) > 0)
+      ? Number(pack.resellerPrice)
+      : Number(pack.price);
+    const baseAmount = parseFloat(unitPrice.toFixed(2));
     let finalAmount = baseAmount;
     let appliedCoupon = null;
 

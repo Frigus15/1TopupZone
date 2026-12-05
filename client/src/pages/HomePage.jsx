@@ -78,7 +78,7 @@ export default function HomePage() {
 
   useEffect(() => {
     loadGames();
-  }, [loadGames]);
+  }, [loadGames, user?.id, user?.role]);
 
   useEffect(() => {
     const id = setInterval(() => {

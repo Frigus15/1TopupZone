@@ -48,7 +48,7 @@ export default function App() {
         <Route path="/404" element={<ErrorPage code="404" />} />
         <Route path="*" element={<ErrorPage code="404" />} />
       </Route>
-      <Route path="/admin" element={<AdminPage />} />
+      <Route path="/admin/*" element={<AdminPage />} />
       <Route path="/admin.html" element={<Navigate to="/admin" replace />} />
     </Routes>
   );

@@ -14,19 +14,278 @@
   flex: 1;
 }
 
-/* Banners */
-.maintenance-banner {
-  position: sticky;
-  top: 0;
+/* Maintenance Full Page */
+.maintenance-page-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1.15rem;
+  background: radial-gradient(circle at top right, rgba(255, 26, 117, 0.08), transparent 45%),
+    radial-gradient(circle at bottom left, rgba(20, 66, 52, 0.09), transparent 50%),
+    var(--butter-cream-bg);
+}
+
+.maintenance-card {
+  max-width: 640px;
   width: 100%;
-  z-index: 1200;
-  background: #dc2626;
-  color: #ffffff;
-  font-weight: 700;
-  padding: 10px 16px;
+  padding: 2.5rem 2.25rem;
+  border-radius: var(--radius-lg);
+  background: var(--butter-cream-surface);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 22px 50px rgba(20, 66, 52, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   text-align: center;
-  font-size: 0.88rem;
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+  gap: 1.15rem;
+}
+
+.maintenance-brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+/* Original-Scale Maintenance Video with Smooth Four-Sided Rectangular Feather */
+.maintenance-video-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 270px;
+  margin: 0 auto;
+  background: transparent;
+}
+
+.maintenance-video {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 26px;
+  cursor: pointer;
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      transparent 0%,
+      rgba(0, 0, 0, 0.18) 5%,
+      rgba(0, 0, 0, 0.65) 10%,
+      #000000 17%,
+      #000000 83%,
+      rgba(0, 0, 0, 0.65) 90%,
+      rgba(0, 0, 0, 0.18) 95%,
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.18) 4%,
+      rgba(0, 0, 0, 0.65) 9%,
+      #000000 15%,
+      #000000 85%,
+      rgba(0, 0, 0, 0.65) 91%,
+      rgba(0, 0, 0, 0.18) 96%,
+      transparent 100%
+    );
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(
+      to right,
+      transparent 0%,
+      rgba(0, 0, 0, 0.18) 5%,
+      rgba(0, 0, 0, 0.65) 10%,
+      #000000 17%,
+      #000000 83%,
+      rgba(0, 0, 0, 0.65) 90%,
+      rgba(0, 0, 0, 0.18) 95%,
+      transparent 100%
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0, 0, 0, 0.18) 4%,
+      rgba(0, 0, 0, 0.65) 9%,
+      #000000 15%,
+      #000000 85%,
+      rgba(0, 0, 0, 0.65) 91%,
+      rgba(0, 0, 0, 0.18) 96%,
+      transparent 100%
+    );
+  mask-composite: intersect;
+}
+
+.maintenance-sound-btn {
+  position: absolute;
+  bottom: 10px;
+  right: 8px;
+  z-index: 3;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius-pill);
+  padding: 5px 12px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+  background: rgba(20, 66, 52, 0.88);
+  color: #ffffff;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(20, 66, 52, 0.25);
+  transition: var(--transition);
+}
+
+.maintenance-sound-btn.is-muted {
+  background: rgba(255, 26, 117, 0.92);
+  box-shadow: 0 4px 14px rgba(255, 26, 117, 0.35);
+}
+
+.maintenance-sound-btn:hover {
+  transform: translateY(-1px);
+}
+
+.maintenance-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+
+.maintenance-status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #d97706;
+  animation: pulseMaintDot 1.6s ease-in-out infinite;
+}
+
+@keyframes pulseMaintDot {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+.maintenance-card h1 {
+  font-size: clamp(1.65rem, 4vw, 2.25rem);
+  font-weight: 800;
+  color: var(--forest-green);
+  letter-spacing: -0.5px;
+  line-height: 1.15;
+}
+
+.maintenance-message-box {
+  width: 100%;
+  padding: 1rem 1.2rem;
+  border-radius: 14px;
+  background: var(--butter-cream-bg);
+  border: 1px solid rgba(20, 66, 52, 0.12);
+  color: var(--text-dark);
+  font-size: 0.96rem;
+  line-height: 1.6;
+}
+
+.maintenance-info-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.9rem;
+  text-align: left;
+}
+
+.maintenance-info-tile {
+  padding: 1rem;
+  border-radius: 12px;
+  background: var(--butter-cream-bg);
+  border: 1px solid rgba(20, 66, 52, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.maintenance-info-tile strong {
+  font-size: 0.86rem;
+  color: var(--forest-green);
+}
+
+.maintenance-info-tile span {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.maintenance-actions {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 0.25rem;
+}
+
+.maintenance-support-bar {
+  width: 100%;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--butter-cream-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.maintenance-support-links {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.maintenance-support-link {
+  padding: 0.42rem 0.85rem;
+  border-radius: var(--radius-pill);
+  background: var(--butter-cream-bg);
+  border: 1px solid rgba(20, 66, 52, 0.14);
+  color: var(--forest-green);
+  font-weight: 700;
+  font-size: 0.8rem;
+  transition: var(--transition);
+}
+
+.maintenance-support-link:hover {
+  border-color: var(--hot-pink);
+  color: var(--hot-pink);
+}
+
+.maintenance-support-link.whatsapp,
+.maintenance-support-link.telegram {
+  background: linear-gradient(135deg, rgba(20, 66, 52, 0.08), rgba(255, 26, 117, 0.08));
+  border-color: rgba(20, 66, 52, 0.22);
+}
+
+.maintenance-footer-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-top: 0.25rem;
+}
+
+@media (max-width: 600px) {
+  .maintenance-card {
+    padding: 1.85rem 1.25rem;
+    gap: 1rem;
+  }
+  .maintenance-video-wrap {
+    max-width: 255px;
+  }
+  .maintenance-info-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .announcement-banner {

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { adminRequest, setAdminToken } from '../api/admin';
 import { useToast } from '../context/ToastContext';
-import BrandMark from '../components/BrandMark';
 import '../styles/admin.css';
 import AdminOverviewTab from './admin/AdminOverviewTab';
 import AdminOrdersTab from './admin/AdminOrdersTab';
 import AdminProductsTab from './admin/AdminProductsTab';
+import AdminProductEditorPage from './admin/AdminProductEditorPage';
 import AdminPriceSyncTab from './admin/AdminPriceSyncTab';
 import AdminUsersTab from './admin/AdminUsersTab';
 import AdminDepositsTab from './admin/AdminDepositsTab';
@@ -31,6 +31,7 @@ const ADMIN_TABS = [
 export default function AdminPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -181,7 +182,19 @@ export default function AdminPage() {
     }
   }
 
-  const activeTitle = ADMIN_TABS.find((t) => t.id === activeTab)?.label || 'Admin Panel';
+  const pathAfterAdmin = location.pathname.replace(/^\/admin\/?/, '');
+  const isNewProductRoute = pathAfterAdmin === 'products/new';
+  const editMatch = pathAfterAdmin.match(/^products\/([^/]+)$/);
+  const isEditProductRoute = Boolean(editMatch && editMatch[1] !== 'new');
+  const editingGameId = isEditProductRoute ? decodeURIComponent(editMatch[1]) : '';
+  const isProductEditorRoute = isNewProductRoute || isEditProductRoute;
+
+  const activeNavTab = isProductEditorRoute ? 'products' : activeTab;
+  const activeTitle = isNewProductRoute
+    ? '➕ Add New Product'
+    : isEditProductRoute
+    ? `✏️ Edit Product (${editingGameId})`
+    : ADMIN_TABS.find((t) => t.id === activeTab)?.label || 'Admin Panel';
   const topixBal = overviewStats?.topixBalance ?? telemetry?.topix?.balance;
 
   return (
@@ -191,9 +204,6 @@ export default function AdminPage() {
       <aside className={`admin-sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="admin-sidebar-head">
           <Link to="/" className="brand-link">
-            <div className="brand-logo-badge neu-pressed" style={{ width: 38, height: 38 }}>
-              <BrandMark size={18} />
-            </div>
             <span className="brand-title" style={{ fontSize: '1.2rem' }}>
               1Topup<span className="pink-text">Admin</span>
             </span>
@@ -205,8 +215,9 @@ export default function AdminPage() {
             <button
               key={t.id}
               type="button"
-              className={`admin-nav-btn ${activeTab === t.id ? 'active' : ''}`}
+              className={`admin-nav-btn ${activeNavTab === t.id ? 'active' : ''}`}
               onClick={() => {
+                if (isProductEditorRoute) navigate('/admin');
                 setActiveTab(t.id);
                 setSidebarOpen(false);
               }}
@@ -253,6 +264,22 @@ export default function AdminPage() {
               Checking admin session...
             </div>
           ) : authenticated ? (
+            isProductEditorRoute ? (
+              <AdminProductEditorPage
+                mode={isNewProductRoute ? 'create' : 'edit'}
+                gameId={editingGameId}
+                onUnauthorized={handleUnauthorized}
+                onBack={() => {
+                  setActiveTab('products');
+                  navigate('/admin');
+                }}
+                onSaved={() => {
+                  loadOverview();
+                  setActiveTab('products');
+                  navigate('/admin');
+                }}
+              />
+            ) : (
             <>
               {activeTab === 'overview' && (
                 <AdminOverviewTab
@@ -314,6 +341,7 @@ export default function AdminPage() {
               {activeTab === 'settings' && <AdminSettingsTab onUnauthorized={handleUnauthorized} />}
               {activeTab === 'logs' && <AdminLogsTab onUnauthorized={handleUnauthorized} />}
             </>
+            )
           ) : null}
         </div>
       </div>

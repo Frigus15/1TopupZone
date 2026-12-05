@@ -167,7 +167,7 @@ export default function AdminSettingsTab({ onUnauthorized }) {
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#DC2626' }}>
               <input type="checkbox" checked={maintActive} onChange={(e) => setMaintActive(e.target.checked)} />
-              Enable Maintenance Mode (Pauses Checkout)
+              Enable Maintenance Mode (Shows Full Maintenance Page to Visitors)
             </label>
             <input className="subpage-input" placeholder="Maintenance notice..." value={maintMsg} onChange={(e) => setMaintMsg(e.target.value)} />
 

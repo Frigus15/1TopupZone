@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ChangePasswordModal } from './AuthModal';
-import BrandMark from './BrandMark';
+import MaintenancePage from '../pages/MaintenancePage';
 
 const DRAWER_LINKS = [
   { to: '/', icon: '🏠', label: 'Home' },
@@ -94,18 +94,12 @@ export default function Layout() {
     info: '#2563EB',
   };
 
+  if (isMaintenanceMode) {
+    return <MaintenancePage />;
+  }
+
   return (
     <div className="app-shell">
-      {isMaintenanceMode && (
-        <div className="maintenance-banner">
-          ⚠️{' '}
-          <span>
-            {publicSettings?.maintenance?.message ||
-              'Scheduled platform maintenance in progress. Checkout is temporarily paused.'}
-          </span>
-        </div>
-      )}
-
       {showAnnouncement && (
         <div
           className="announcement-banner"
@@ -141,9 +135,6 @@ export default function Layout() {
             </button>
 
             <Link to="/" className="brand-link">
-              <div className="brand-logo-badge neu-pressed">
-                <BrandMark size={20} />
-              </div>
               <span className="brand-title">
                 1Topup<span className="pink-text">Zone</span>
               </span>

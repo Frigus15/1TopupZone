@@ -196,9 +196,12 @@ const PackageSchema = new mongoose.Schema({
   amount: { type: Number, required: true },
   price: { type: Number, required: true },
   rawPrice: { type: Number, default: null },
+  coinRate: { type: Number, default: null },
   rawUpdatedAt: { type: Date, default: null },
   basePrice: { type: Number, default: null },
   profitPercent: { type: Number, default: null },
+  resellerPrice: { type: Number, default: null },
+  resellerProfitPercent: { type: Number, default: null },
   discount: { type: String, default: null }
 }, { _id: false });
 
@@ -1307,16 +1310,30 @@ class DatabaseManager {
       startingPrice: Number(startingPrice.toFixed(2)),
       packages: packages.map((p, idx) => {
         const raw = normalizeRawRate(p.rawPrice ?? p.basePrice ?? p.price, 0.99);
+        const coinRate = (p.coinRate !== undefined && p.coinRate !== null && Number(p.coinRate) > 0)
+          ? normalizeRawRate(p.coinRate)
+          : null;
+        const custProfit = (p.profitPercent !== undefined && p.profitPercent !== null) ? Number(p.profitPercent) : 1.5;
+        const custPrice = Number(p.price) > 0 ? Number(p.price) : computeRetailFromRaw(raw, custProfit);
+        const resProfit = (p.resellerProfitPercent !== undefined && p.resellerProfitPercent !== null)
+          ? Number(p.resellerProfitPercent)
+          : custProfit;
+        const resPrice = (p.resellerPrice !== undefined && p.resellerPrice !== null && Number(p.resellerPrice) > 0)
+          ? Number(p.resellerPrice)
+          : computeRetailFromRaw(raw, resProfit);
         return {
           id: p.id || `${cleanId}-pkg-${idx + 1}`,
           denom: String(p.denom || p.amount || idx + 1),
           name: p.name || `${p.amount || 100} ${gameData.currencyName || 'Units'}`,
           amount: Number(p.amount) || 100,
-          price: Number(p.price) || 0.99,
+          price: custPrice,
           rawPrice: raw,
+          coinRate,
           rawUpdatedAt: p.rawUpdatedAt ? new Date(p.rawUpdatedAt) : new Date(),
           basePrice: raw,
-          profitPercent: (p.profitPercent !== undefined && p.profitPercent !== null) ? Number(p.profitPercent) : 0,
+          profitPercent: custProfit,
+          resellerPrice: resPrice,
+          resellerProfitPercent: resProfit,
           discount: p.discount || null
         };
       }),
@@ -1381,16 +1398,30 @@ class DatabaseManager {
     if (Array.isArray(updateData.packages) && updateData.packages.length > 0) {
       updateData.packages = updateData.packages.map((p, idx) => {
         const raw = normalizeRawRate(p.rawPrice ?? p.basePrice ?? p.price, 0.99);
+        const coinRate = (p.coinRate !== undefined && p.coinRate !== null && Number(p.coinRate) > 0)
+          ? normalizeRawRate(p.coinRate)
+          : null;
+        const custProfit = (p.profitPercent !== undefined && p.profitPercent !== null) ? Number(p.profitPercent) : 1.5;
+        const custPrice = Number(p.price) > 0 ? Number(p.price) : computeRetailFromRaw(raw, custProfit);
+        const resProfit = (p.resellerProfitPercent !== undefined && p.resellerProfitPercent !== null)
+          ? Number(p.resellerProfitPercent)
+          : custProfit;
+        const resPrice = (p.resellerPrice !== undefined && p.resellerPrice !== null && Number(p.resellerPrice) > 0)
+          ? Number(p.resellerPrice)
+          : computeRetailFromRaw(raw, resProfit);
         return {
           ...p,
           id: p.id || `${cleanId}-p${idx + 1}`,
           denom: String(p.denom || p.amount || idx + 1),
           amount: Number(p.amount) || 100,
-          price: Number(p.price) || 0.99,
+          price: custPrice,
           rawPrice: raw,
+          coinRate,
           basePrice: raw,
           rawUpdatedAt: p.rawUpdatedAt || new Date(),
-          profitPercent: (p.profitPercent !== undefined && p.profitPercent !== null) ? Number(p.profitPercent) : 0
+          profitPercent: custProfit,
+          resellerPrice: resPrice,
+          resellerProfitPercent: resProfit
         };
       });
       updateData.startingPrice = Math.min(...updateData.packages.map(p => Number(p.price) || 0.99));
@@ -1507,9 +1538,22 @@ class DatabaseManager {
     return null;
   }
 
-  // Sync rawPrice (from live Topix API) and recalculate retail price from rawPrice * (1 + profit% / 100)
-  async syncCatalogWithTopixRates({ gameId = 'all', profitPercent = 0, pricelistsByGameId = {}, updateRetailPrices = true } = {}) {
+  // Sync rawPrice (Topix live API or Smile.One Coin Rate * Product Coin Rate) and recalculate Customer + Reseller prices
+  async syncCatalogWithTopixRates({
+    gameId = 'all',
+    profitPercent = 0,
+    resellerProfitPercent = null,
+    smileCoinRate = null,
+    pricelistsByGameId = {},
+    updateRetailPrices = true
+  } = {}) {
     const margin = parseFloat(profitPercent) || 0;
+    const savedResellerMargin = (resellerProfitPercent !== null && resellerProfitPercent !== undefined && !isNaN(parseFloat(resellerProfitPercent)))
+      ? parseFloat(resellerProfitPercent)
+      : Number(await this.getSetting('resellerProfitPercent', margin));
+    const effectiveSmileRate = (smileCoinRate !== null && smileCoinRate !== undefined && !isNaN(Number(smileCoinRate)))
+      ? Number(smileCoinRate)
+      : Number(await this.getSetting('smileCoinRate', 0));
     const isAll = !gameId || gameId === 'all';
     const targetGames = isAll ? await this.getGames(true) : [await this.getGame(gameId)];
 
@@ -1524,8 +1568,9 @@ class DatabaseManager {
       if (!game || !Array.isArray(game.packages)) continue;
 
       const cleanId = String(game.id).trim().toLowerCase();
+      const isSmileOne = String(game.apiProvider || 'topix').trim().toLowerCase() === 'smileone';
       const topixKey = game.topixGameCode ? String(game.topixGameCode).trim().toLowerCase() : null;
-      const pricelist = pricelistsByGameId[cleanId] || (topixKey ? pricelistsByGameId[topixKey] : null) || null;
+      const pricelist = (!isSmileOne && (pricelistsByGameId[cleanId] || (topixKey ? pricelistsByGameId[topixKey] : null))) || null;
 
       const updatedPackages = game.packages.map(p => {
         const pkgObj = typeof p.toObject === 'function' ? p.toObject() : { ...p };
@@ -1535,8 +1580,18 @@ class DatabaseManager {
         let nextRaw = previousRaw;
         let rawSource = 'stored_fallback';
         let rawChanged = false;
+        let coinRate = (pkgObj.coinRate !== undefined && pkgObj.coinRate !== null && Number(pkgObj.coinRate) > 0)
+          ? normalizeRawRate(pkgObj.coinRate)
+          : null;
 
-        if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
+        if (isSmileOne) {
+          if (coinRate && effectiveSmileRate > 0) {
+            nextRaw = normalizeRawRate(effectiveSmileRate * coinRate);
+            rawSource = 'smile_coin_formula';
+            rawChanged = Math.abs(nextRaw - previousRaw) > 0.00005;
+            if (rawChanged) rawChangedCount++;
+          }
+        } else if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
           nextRaw = normalizeRawRate(match.rawPrice);
           rawSource = 'topix_live';
           rawChanged = Math.abs(nextRaw - previousRaw) > 0.00005;
@@ -1545,40 +1600,58 @@ class DatabaseManager {
         }
 
         const currentPrice = Number(pkgObj.price) || nextRaw;
+        const currentResellerPrice = (pkgObj.resellerPrice !== undefined && pkgObj.resellerPrice !== null && Number(pkgObj.resellerPrice) > 0)
+          ? Number(pkgObj.resellerPrice)
+          : currentPrice;
         const effectiveMargin = updateRetailPrices
           ? margin
           : (pkgObj.profitPercent !== null && pkgObj.profitPercent !== undefined ? Number(pkgObj.profitPercent) : margin);
+        const effectiveResellerMargin = updateRetailPrices
+          ? savedResellerMargin
+          : (pkgObj.resellerProfitPercent !== null && pkgObj.resellerProfitPercent !== undefined ? Number(pkgObj.resellerProfitPercent) : savedResellerMargin);
         const newRetail = computeRetailFromRaw(nextRaw, effectiveMargin);
+        const newResellerRetail = computeRetailFromRaw(nextRaw, effectiveResellerMargin);
 
         pkgObj.rawPrice = nextRaw;
         pkgObj.basePrice = nextRaw;
-        if (rawSource === 'topix_live') {
+        if (coinRate !== null) pkgObj.coinRate = coinRate;
+        if (rawSource === 'topix_live' || rawSource === 'smile_coin_formula') {
           pkgObj.rawUpdatedAt = now;
         }
         if (updateRetailPrices) {
           pkgObj.profitPercent = effectiveMargin;
           pkgObj.price = newRetail;
+          pkgObj.resellerProfitPercent = effectiveResellerMargin;
+          pkgObj.resellerPrice = newResellerRetail;
         }
 
         const profitAmount = Number((pkgObj.price - nextRaw).toFixed(2));
         const priceDiff = Number((pkgObj.price - currentPrice).toFixed(2));
+        const activeResellerPrice = Number((pkgObj.resellerPrice || pkgObj.price).toFixed(2));
+        const resellerProfitAmount = Number((activeResellerPrice - nextRaw).toFixed(2));
 
         items.push({
           gameId: game.id,
           gameName: game.name,
+          apiProvider: game.apiProvider || 'topix',
           topixCode: game.topixGameCode || null,
           packageId: pkgObj.id,
           packageName: pkgObj.name,
           denom: pkgObj.denom,
+          coinRate,
           rawPrice: nextRaw,
           previousRawPrice: previousRaw,
           rawSource,
           rawChanged,
           basePrice: nextRaw,
           currentPrice: Number(currentPrice.toFixed(2)),
+          currentResellerPrice: Number(currentResellerPrice.toFixed(2)),
           profitPercent: effectiveMargin,
+          resellerProfitPercent: effectiveResellerMargin,
           newPrice: Number(pkgObj.price.toFixed(2)),
+          newResellerPrice: activeResellerPrice,
           profitAmount,
+          resellerProfitAmount,
           priceDiff
         });
 
@@ -1597,6 +1670,8 @@ class DatabaseManager {
       liveMatchedCount,
       rawChangedCount,
       profitPercent: margin,
+      resellerProfitPercent: savedResellerMargin,
+      smileCoinRate: effectiveSmileRate,
       items,
       syncedAt: now.toISOString()
     };
@@ -1645,10 +1720,19 @@ class DatabaseManager {
 
     const pkgId = newPkg.id || `${cleanId}_${Date.now()}`;
     const rawPrice = normalizeRawRate(newPkg.rawPrice ?? newPkg.basePrice ?? newPkg.price, 0.99);
+    const coinRate = (newPkg.coinRate !== undefined && newPkg.coinRate !== null && Number(newPkg.coinRate) > 0)
+      ? normalizeRawRate(newPkg.coinRate)
+      : null;
     const profitPercent = (newPkg.profitPercent !== undefined && newPkg.profitPercent !== null)
       ? Number(newPkg.profitPercent)
-      : 15;
+      : 1.5;
+    const resellerProfitPercent = (newPkg.resellerProfitPercent !== undefined && newPkg.resellerProfitPercent !== null)
+      ? Number(newPkg.resellerProfitPercent)
+      : profitPercent;
     const price = Number(newPkg.price) || computeRetailFromRaw(rawPrice, profitPercent);
+    const resellerPrice = (newPkg.resellerPrice !== undefined && newPkg.resellerPrice !== null && Number(newPkg.resellerPrice) > 0)
+      ? Number(newPkg.resellerPrice)
+      : computeRetailFromRaw(rawPrice, resellerProfitPercent);
 
     const pkgObj = {
       id: pkgId,
@@ -1656,10 +1740,13 @@ class DatabaseManager {
       denom: String(newPkg.denom || newPkg.name || pkgId),
       amount: Number(newPkg.amount) || 1,
       rawPrice,
+      coinRate,
       rawUpdatedAt: new Date(),
       basePrice: rawPrice,
       price: Math.max(0.01, parseFloat(price.toFixed(2))),
       profitPercent: parseFloat(profitPercent.toFixed(2)),
+      resellerPrice: Math.max(0.01, parseFloat(resellerPrice.toFixed(2))),
+      resellerProfitPercent: parseFloat(resellerProfitPercent.toFixed(2)),
       discount: newPkg.discount ? String(newPkg.discount).trim() : null
     };
 
@@ -1901,6 +1988,37 @@ class DatabaseManager {
     return this.sanitizeUser(userObj);
   }
 
+  async updateUserRole(userId, role) {
+    const cleanRole = ['Customer', 'Reseller', 'VIP'].find(
+      (r) => r.toLowerCase() === String(role || '').trim().toLowerCase()
+    ) || 'Customer';
+    if (this.isMongoConnected) {
+      try {
+        const updated = await User.findOneAndUpdate(
+          { id: userId },
+          { $set: { role: cleanRole, updatedAt: new Date() } },
+          { returnDocument: 'after' }
+        ).lean();
+        await this.logAuditEvent({
+          action: 'USER_ROLE_CHANGE',
+          category: 'Users',
+          details: `Updated user ${userId} role to ${cleanRole}`,
+          metadata: { userId, role: cleanRole }
+        });
+        return this.sanitizeUser(updated);
+      } catch (e) {
+        console.error('[MongoDB] updateUserRole error:', e.message);
+      }
+    }
+    const u = this.localData.users.find(u => u.id === userId);
+    if (u) {
+      u.role = cleanRole;
+      u.updatedAt = new Date();
+      this.saveLocalFallback(this.localData);
+    }
+    return this.sanitizeUser(u);
+  }
+
   async updateUserStatus(userId, status) {
     if (this.isMongoConnected) {
       try {
@@ -2005,15 +2123,24 @@ class DatabaseManager {
         if (updateData.price !== undefined && updateData.price !== null && !isNaN(Number(updateData.price))) {
           pObj.price = Math.max(0.01, parseFloat(Number(updateData.price).toFixed(2)));
         }
+        if (updateData.coinRate !== undefined && updateData.coinRate !== null && !isNaN(Number(updateData.coinRate))) {
+          pObj.coinRate = normalizeRawRate(updateData.coinRate, 0.0001);
+        }
         const rawInput = updateData.rawPrice !== undefined && updateData.rawPrice !== null ? updateData.rawPrice : updateData.basePrice;
         if (rawInput !== undefined && rawInput !== null && !isNaN(Number(rawInput))) {
-          const rawNum = normalizeRawRate(rawInput, 0.01);
+          const rawNum = normalizeRawRate(rawInput, 0.0001);
           pObj.rawPrice = rawNum;
           pObj.basePrice = rawNum;
           pObj.rawUpdatedAt = new Date();
         }
         if (updateData.profitPercent !== undefined && !isNaN(parseFloat(updateData.profitPercent))) {
           pObj.profitPercent = parseFloat(updateData.profitPercent);
+        }
+        if (updateData.resellerPrice !== undefined && updateData.resellerPrice !== null && !isNaN(Number(updateData.resellerPrice))) {
+          pObj.resellerPrice = Math.max(0.01, parseFloat(Number(updateData.resellerPrice).toFixed(2)));
+        }
+        if (updateData.resellerProfitPercent !== undefined && !isNaN(parseFloat(updateData.resellerProfitPercent))) {
+          pObj.resellerProfitPercent = parseFloat(updateData.resellerProfitPercent);
         }
         if (updateData.discount !== undefined) {
           pObj.discount = updateData.discount ? String(updateData.discount).trim() : null;
