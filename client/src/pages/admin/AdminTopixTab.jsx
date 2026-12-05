@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
 
 export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
   const { showToast } = useToast();
+  const navigate = useNavigate();
   const [status, setStatus] = useState(null);
   const [smileStatus, setSmileStatus] = useState(null);
   const [smileBalance, setSmileBalance] = useState(null);
@@ -20,6 +22,7 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
 
   const [smileRegion, setSmileRegion] = useState('br');
   const [smileProduct, setSmileProduct] = useState('mobilelegends');
+  const [smileFetchedPacks, setSmileFetchedPacks] = useState([]);
   const [smileOutput, setSmileOutput] = useState('Enter a Smile.One product code (e.g. mobilelegends) and click "Fetch Product List".');
   const [fetchingSmile, setFetchingSmile] = useState(false);
   const [smileUserId, setSmileUserId] = useState('');
@@ -92,9 +95,12 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
         { onUnauthorized }
       );
       if (res?.success) {
-        setSmileOutput(`// Fetched ${clean} (${smileRegion.toUpperCase()}) — ${(res.products || []).length} packs at ${new Date().toLocaleTimeString()}\n${JSON.stringify(res.products || res.raw, null, 2)}`);
-        showToast(`Fetched ${(res.products || []).length} packs from Smile.One (${smileRegion.toUpperCase()})`, 'pink');
+        const list = Array.isArray(res.products) ? res.products : [];
+        setSmileFetchedPacks(list);
+        setSmileOutput(`// Fetched ${clean} (${smileRegion.toUpperCase()}) — ${list.length} packs at ${new Date().toLocaleTimeString()}\n${JSON.stringify(list.length > 0 ? list : res.raw, null, 2)}`);
+        showToast(`Fetched ${list.length} packs from Smile.One (${smileRegion.toUpperCase()})`, 'pink');
       } else {
+        setSmileFetchedPacks([]);
         setSmileOutput(`Error: ${res?.error || 'Could not fetch product list'}`);
       }
     } catch {
@@ -390,6 +396,49 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
             <button type="button" className="neu-btn pink-btn" disabled={fetchingSmile} onClick={handleFetchSmileProducts}>
               {fetchingSmile ? '⏳ Fetching...' : 'Fetch Product List'}
             </button>
+            {smileFetchedPacks.length > 0 && (
+              <button
+                type="button"
+                className="neu-btn primary-btn"
+                onClick={() => {
+                  const clean = String(smileProduct || 'mobilelegends').trim().toLowerCase();
+                  const slug = `${clean}_${smileRegion}`.replace(/[^a-z0-9_-]/g, '');
+                  const titleBase = clean === 'mobilelegends'
+                    ? `Mobile Legends (${smileRegion === 'br' ? 'Brazil' : 'PH'})`
+                    : `${clean.toUpperCase()} (${smileRegion.toUpperCase()})`;
+                  navigate('/admin/products/new', {
+                    state: {
+                      prefill: {
+                        prodForm: {
+                          id: slug,
+                          name: titleBase,
+                          category: 'Games',
+                          isTrending: false,
+                          apiProvider: 'smileone',
+                          smileRegion,
+                          publisher: 'Official Publisher',
+                          type: clean === 'mobilelegends' ? 'Player ID + Zone ID' : 'Player ID Top-Up',
+                          topixGameCode: clean,
+                          currencyName: 'Diamonds 💎',
+                          badge: 'Popular',
+                          requiresZone: clean === 'mobilelegends',
+                        },
+                        pkgRows: smileFetchedPacks.map((item, idx) => ({
+                          id: `${slug}-s${idx + 1}`,
+                          name: item.spu || `Pack #${item.id}`,
+                          denom: String(item.id),
+                          amount: parseInt(String(item.spu || '').replace(/[^0-9]/g, ''), 10) || (idx + 1),
+                          coinRate: Number(item.price) > 0 ? Number(item.price) : 1,
+                          rawPrice: Number(item.price) > 0 ? Number(item.price) : 1,
+                        })),
+                      },
+                    },
+                  });
+                }}
+              >
+                ➕ Create Product ({smileFetchedPacks.length} Packs)
+              </button>
+            )}
           </div>
           <pre
             className="mono"

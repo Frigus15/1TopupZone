@@ -210,15 +210,15 @@ async function getProductList({ product = 'mobilelegends', region } = {}) {
     res = await smileOnePost('/smilecoin/api/product', { product: cleanProduct }, { region });
   }
   const ok = isSmileOk(res);
-  const list = Array.isArray(res?.data?.product)
-    ? res.data.product
-    : Array.isArray(res?.product_list)
-      ? res.product_list
-      : Array.isArray(res?.product)
-        ? res.product
-        : Array.isArray(res?.data)
-          ? res.data
-          : [];
+  const rawCandidate =
+    res?.data?.product ??
+    res?.product_list ??
+    res?.product ??
+    res?.data ??
+    [];
+  const list = Array.isArray(rawCandidate)
+    ? rawCandidate
+    : (rawCandidate && typeof rawCandidate === 'object' ? Object.values(rawCandidate).filter((x) => x && typeof x === 'object') : []);
   return {
     ok,
     region: normalizeRegion(region) || 'default',

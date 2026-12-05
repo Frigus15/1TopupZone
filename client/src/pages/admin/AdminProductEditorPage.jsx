@@ -5,6 +5,20 @@ import { useToast } from '../../context/ToastContext';
 
 const DEFAULT_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80';
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80';
+const SMILE_QUICK_CODES = ['mobilelegends', 'freefire', 'pubgm', 'hok', 'genshinimpact', 'bloodstrike', 'valorant'];
+
+function inferSmileOneSlug(codeOrId = '', title = '') {
+  const raw = `${codeOrId} ${title}`.toLowerCase();
+  if (/mlbb|mobile.?legend/i.test(raw)) return 'mobilelegends';
+  if (/free.?fire/i.test(raw)) return 'freefire';
+  if (/pubg/i.test(raw)) return 'pubgm';
+  if (/genshin/i.test(raw)) return 'genshinimpact';
+  if (/\bhok\b|honor.?of.?kings/i.test(raw)) return 'hok';
+  if (/blood.?strike/i.test(raw)) return 'bloodstrike';
+  if (/valorant/i.test(raw)) return 'valorant';
+  if (/magic.?chess/i.test(raw)) return 'magicchessgogo';
+  return String(codeOrId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 function calcUsdt(baseUsdt, pct) {
   const b = Number(baseUsdt);
@@ -284,14 +298,21 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
   }
 
   async function fetchSmileOnePackages(code, region) {
-    const clean = String(code || '').trim();
+    const rawInput = String(code || '').trim();
+    const mapped = inferSmileOneSlug(rawInput, prodForm.name);
+    const clean = rawInput && /^[a-z0-9]+$/i.test(rawInput) && !/^mlbb/i.test(rawInput)
+      ? rawInput.toLowerCase()
+      : (mapped || rawInput);
     const targetRegion = region || prodForm.smileRegion || 'br';
     if (!clean) {
       showToast('Enter the Smile.One product code (e.g. mobilelegends) first', 'error');
       return;
     }
+    if (clean !== prodForm.topixGameCode) {
+      setProdForm((p) => ({ ...p, topixGameCode: clean }));
+    }
     setFetchingSmilePacks(true);
-    setSmileFetchStatus({ ok: null, text: `Fetching ${clean} (${targetRegion.toUpperCase()}) packages...` });
+    setSmileFetchStatus({ ok: null, text: `Fetching "${clean}" (${targetRegion.toUpperCase()}) packages from Smile.One...` });
     try {
       const res = await adminRequest(
         '/api/admin/smileone/products',
@@ -306,7 +327,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
         const safeRPct = Number.isFinite(rPct) ? rPct : safeCPct;
         const slug = (prodForm.id || clean).toLowerCase().replace(/[^a-z0-9_-]/g, '');
 
-        const mapped = res.products.map((item, idx) => {
+        const mappedRows = res.products.map((item, idx) => {
           const prodCoinRate = Number(item.price) > 0 ? Number(item.price) : 1;
           const baseUsdt = scRate > 0 ? Number((scRate * prodCoinRate).toFixed(4)) : prodCoinRate;
           return {
@@ -323,19 +344,20 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
             discount: null,
           };
         });
-        setPkgRows(mapped);
+        setPkgRows(mappedRows);
         const msg = scRate > 0
-          ? `Imported ${mapped.length} packs from Smile.One (${targetRegion.toUpperCase()}) at 1 SC = ${scRate} USDT (+${safeCPct}% / Reseller +${safeRPct}%).`
-          : `Imported ${mapped.length} packs from Smile.One (${targetRegion.toUpperCase()}). Set your Smile Coin Rate above to convert Smile Coins into USDT.`;
+          ? `Imported ${mappedRows.length} packs from Smile.One (${targetRegion.toUpperCase()} / ${clean}) at 1 SC = ${scRate} USDT (+${safeCPct}% / Reseller +${safeRPct}%).`
+          : `Imported ${mappedRows.length} packs from Smile.One (${targetRegion.toUpperCase()} / ${clean}). Set your Smile Coin Rate below to convert Smile Coins into USDT.`;
         setSmileFetchStatus({ ok: true, text: msg });
         showToast(msg, 'pink');
       } else {
-        const errMsg = res?.error || `No Smile.One packs found for "${clean}" (${targetRegion.toUpperCase()})`;
+        const rawErr = res?.error || res?.message || `No packs returned for "${clean}" (${targetRegion.toUpperCase()})`;
+        const errMsg = `${rawErr} [code=${clean}, region=${targetRegion}]`;
         setSmileFetchStatus({ ok: false, text: errMsg });
-        showToast(errMsg, 'error');
+        showToast(rawErr, 'error');
       }
-    } catch {
-      const errMsg = 'Failed to fetch Smile.One product list';
+    } catch (err) {
+      const errMsg = err?.message || 'Failed to fetch Smile.One product list';
       setSmileFetchStatus({ ok: false, text: errMsg });
       showToast(errMsg, 'error');
     } finally {
@@ -524,7 +546,18 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                 value={prodForm.apiProvider}
                 onChange={(e) => {
                   const nextProv = e.target.value;
-                  setProdForm((p) => ({ ...p, apiProvider: nextProv }));
+                  setProdForm((p) => {
+                    const next = { ...p, apiProvider: nextProv };
+                    if (nextProv === 'smileone') {
+                      const suggested = inferSmileOneSlug(p.topixGameCode || p.id, p.name);
+                      if (suggested && (!p.topixGameCode || /^mlbb/i.test(p.topixGameCode) || p.topixGameCode.includes('_'))) {
+                        next.topixGameCode = suggested;
+                      } else if (!p.topixGameCode) {
+                        next.topixGameCode = 'mobilelegends';
+                      }
+                    }
+                    return next;
+                  });
                   if (nextProv === 'smileone') {
                     setCustomerProfitPct('1.5');
                     recalculateAllRows(nextProv, smileCoinRate, '1.5', resellerProfitPct);
@@ -575,8 +608,23 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                 )}
               </div>
               {isSmile && (
-                <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                  Use Smile.One&apos;s slug (e.g. <strong>mobilelegends</strong>, <strong>freefire</strong>, <strong>pubgm</strong>).
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Quick codes:</span>
+                  {SMILE_QUICK_CODES.map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      className="action-btn-sm"
+                      style={{
+                        padding: '2px 7px',
+                        fontSize: '0.7rem',
+                        ...(prodForm.topixGameCode === code ? { background: 'var(--forest-green)', color: '#fff' } : {}),
+                      }}
+                      onClick={() => fetchSmileOnePackages(code)}
+                    >
+                      {code}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
