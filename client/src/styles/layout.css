@@ -557,10 +557,12 @@
   z-index: 9999;
   display: flex;
   overscroll-behavior: contain;
-  transition: opacity 0.25s ease, visibility 0.25s ease;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s ease;
 }
 
-.mobile-drawer-overlay.hidden {
+.mobile-drawer-overlay.closed {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -584,10 +586,12 @@ body.drawer-locked {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  transform: translateX(0);
+  will-change: transform;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.mobile-drawer-overlay.hidden .mobile-drawer-content {
+.mobile-drawer-overlay.closed .mobile-drawer-content {
   transform: translateX(-100%);
 }
 

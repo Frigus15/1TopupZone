@@ -196,7 +196,8 @@ export default function Layout() {
 
       {/* Mobile Hamburger Drawer */}
       <div
-        className={`mobile-drawer-overlay ${drawerOpen ? '' : 'hidden'}`}
+        className={`mobile-drawer-overlay ${drawerOpen ? 'open' : 'closed'}`}
+        aria-hidden={!drawerOpen}
         onClick={(e) => {
           if (e.target === e.currentTarget) setDrawerOpen(false);
         }}

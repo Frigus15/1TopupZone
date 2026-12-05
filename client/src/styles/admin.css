@@ -460,17 +460,27 @@
     left: 0;
     top: 0;
     transform: translateX(-105%);
-    transition: transform 0.25s ease;
+    will-change: transform;
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .admin-sidebar.open {
     transform: translateX(0);
   }
-  .admin-sidebar-backdrop.open {
+  .admin-sidebar-backdrop {
     display: block;
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.45);
     z-index: 190;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.28s ease, visibility 0.28s ease;
+  }
+  .admin-sidebar-backdrop.open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
   }
   .admin-products-grid {
     grid-template-columns: 1fr;
