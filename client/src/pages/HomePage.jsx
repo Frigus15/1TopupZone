@@ -36,6 +36,15 @@ const HERO_SLIDES = [
 const FALLBACK_IMG =
   'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="100%25" height="100%25" fill="%23144234"/><text x="50%25" y="54%25" fill="%23FAF4E8" font-family="sans-serif" font-size="42" font-weight="bold" text-anchor="middle">1T</text></svg>';
 
+const HERO_SPARKLES = [
+  { left: '16%', bottom: '6%', size: 6, dur: '6.8s', delay: '0s' },
+  { left: '34%', bottom: '14%', size: 8, dur: '8.2s', delay: '1.1s' },
+  { left: '52%', bottom: '4%', size: 5, dur: '7.4s', delay: '2.3s' },
+  { left: '68%', bottom: '18%', size: 7, dur: '9.1s', delay: '0.6s' },
+  { left: '81%', bottom: '8%', size: 6, dur: '7.9s', delay: '1.8s' },
+  { left: '90%', bottom: '12%', size: 5, dur: '8.6s', delay: '2.9s' },
+];
+
 export default function HomePage() {
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -275,8 +284,8 @@ export default function HomePage() {
                 <div
                   key={slide.badge}
                   className={`hero-slide ${idx === slideIdx ? 'active' : ''}`}
-                  style={{ backgroundImage: slide.bg }}
                 >
+                  <div className="hero-slide-bg" style={{ backgroundImage: slide.bg }} aria-hidden="true" />
                   <div className="hero-content">
                     <span className="hero-badge">{slide.badge}</span>
                     <h2>
@@ -293,6 +302,22 @@ export default function HomePage() {
                 </div>
               ))}
             </div>
+
+            {HERO_SPARKLES.map((sp, i) => (
+              <span
+                key={i}
+                className="soft-sparkle-dot"
+                aria-hidden="true"
+                style={{
+                  width: `${sp.size}px`,
+                  height: `${sp.size}px`,
+                  left: sp.left,
+                  bottom: sp.bottom,
+                  '--dur': sp.dur,
+                  '--delay': sp.delay,
+                }}
+              />
+            ))}
 
             <div className="carousel-nav">
               <div className="carousel-dots">
