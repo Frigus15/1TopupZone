@@ -826,24 +826,41 @@ app.post('/api/admin/logout', requireAdminAuth, async (req, res) => {
 
 // 3. Admin Overview Dashboard Analytics
 app.get('/api/admin/overview', requireAdminAuth, async (req, res) => {
-  const stats = await db.getOverviewStats();
-  const recentOrdersData = await db.getOrders({ limit: 10 });
-  const recentLogs = await db.getTopixLogs(10);
+  const [stats, recentOrdersData, recentLogs] = await Promise.all([
+    db.getOverviewStats(),
+    db.getOrders({ limit: 10 }),
+    db.getTopixLogs(10)
+  ]);
 
-  // Live Topix balance check
+  const smileConfigured = smileOne.isConfigured();
+  const [topixRes, smileBrRes, smilePhRes] = await Promise.all([
+    TOPIX_CONFIG.apiKey ? topix.getBalance().catch(() => null) : Promise.resolve(null),
+    smileConfigured ? smileOne.queryPoints({ region: 'br' }).catch(() => null) : Promise.resolve(null),
+    smileConfigured ? smileOne.queryPoints({ region: 'ph' }).catch(() => null) : Promise.resolve(null)
+  ]);
+
+  // Live Topix balance
   let topixBalance = 0;
   let topixStatus = TOPIX_CONFIG.apiKey ? 'network_restricted' : 'unconfigured';
-  if (TOPIX_CONFIG.apiKey) {
-    try {
-      const tb = await topix.getBalance();
-      if (tb && tb.balance !== undefined) {
-        topixBalance = Number(tb.balance);
-        topixStatus = 'live_connected';
-      }
-    } catch (e) {
-      topixStatus = 'network_restricted';
-    }
+  if (topixRes && topixRes.balance !== undefined) {
+    topixBalance = Number(topixRes.balance);
+    topixStatus = 'live_connected';
   }
+
+  // Live Smile.One balance (BR & PH)
+  const smileBalanceBr = smileBrRes && smileBrRes.ok && smileBrRes.balance !== null && !Number.isNaN(Number(smileBrRes.balance))
+    ? Number(smileBrRes.balance)
+    : null;
+  const smileBalancePh = smilePhRes && smilePhRes.ok && smilePhRes.balance !== null && !Number.isNaN(Number(smilePhRes.balance))
+    ? Number(smilePhRes.balance)
+    : null;
+  const smileBalance = smileBalanceBr !== null ? smileBalanceBr : smileBalancePh;
+  const smileStatus = !smileConfigured
+    ? 'unconfigured'
+    : (smileBalance !== null ? 'live_connected' : 'error');
+  const smileError = smileStatus === 'error'
+    ? String((smileBrRes && smileBrRes.message) || (smilePhRes && smilePhRes.message) || 'Balance query failed')
+    : '';
 
   res.json({
     success: true,
@@ -852,6 +869,12 @@ app.get('/api/admin/overview', requireAdminAuth, async (req, res) => {
       topixBalance: Number(topixBalance.toFixed(2)),
       topixStatus,
       topixConfigured: Boolean(TOPIX_CONFIG.apiKey),
+      smileConfigured,
+      smileBalance,
+      smileBalanceBr,
+      smileBalancePh,
+      smileStatus,
+      smileError,
       isMongo: db.isMongoConnected,
       databaseType: db.isMongoConnected ? 'MongoDB Atlas' : 'Local Fallback'
     },

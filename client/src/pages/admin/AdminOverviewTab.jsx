@@ -39,9 +39,25 @@ export default function AdminOverviewTab({
           </div>
         </div>
         <div className="admin-kpi-card">
-          <div className="admin-kpi-label">Store Volume (USDT)</div>
-          <div className="admin-kpi-value">{Number(overviewStats?.totalVolumeUSDT || 0).toFixed(2)} USDT</div>
-          <div className="admin-kpi-sub">{telemetry?.topix?.state || 'Storefront Live'}</div>
+          <div className="admin-kpi-label">Smile.One Balance</div>
+          <div className="admin-kpi-value">
+            {overviewStats?.smileBalance != null
+              ? `${Number(overviewStats.smileBalance).toFixed(2)} SC`
+              : overviewStats?.smileConfigured
+              ? '-- SC'
+              : '0.00 SC'}
+          </div>
+          <div className="admin-kpi-sub">
+            {!overviewStats?.smileConfigured
+              ? '🟡 Smile.One Not Configured'
+              : overviewStats?.smileBalanceBr != null && overviewStats?.smileBalancePh != null
+              ? `🟢 BR: ${Number(overviewStats.smileBalanceBr).toFixed(2)} SC • PH: ${Number(overviewStats.smileBalancePh).toFixed(2)} SC`
+              : overviewStats?.smileBalanceBr != null
+              ? '🟢 Smile.One BR Live'
+              : overviewStats?.smileBalancePh != null
+              ? '🟢 Smile.One PH Live'
+              : `🔴 ${overviewStats?.smileError || 'Connection Error'}`}
+          </div>
         </div>
         <div className="admin-kpi-card">
           <div className="admin-kpi-label">Total Orders</div>
