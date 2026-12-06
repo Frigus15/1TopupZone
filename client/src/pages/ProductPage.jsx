@@ -351,15 +351,6 @@ export default function ProductPage() {
       );
   const readyToOrder = Boolean(selectedPack && !isMaintenanceMode && hasRequiredInputs);
 
-  let hintText = '';
-  if (isMaintenanceMode) hintText = 'Maintenance mode active';
-  else if (!selectedPack) hintText = 'Select a package above to continue';
-  else if (!schemaInfo.isVoucher && !schemaInfo.isLoginMode && (!playerId.trim() || !verifiedIgn)) {
-    hintText = `${selectedPack.name} • Enter & verify Player ID`;
-  } else {
-    hintText = schemaInfo.isVoucher ? `${selectedPack.name} • Instant PIN` : `${selectedPack.name} • ${verifiedIgn || playerId}`;
-  }
-
   return (
     <div className="subpage-shell">
       <div className="product-hero">
@@ -427,59 +418,6 @@ export default function ProductPage() {
             ))}
           </div>
         )}
-      </div>
-
-      {/* Compact Sticky Wallet Bar */}
-      <div className="sticky-payment-dock">
-        <div className="sticky-wallet-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <span style={{ fontSize: '1.25rem' }}>💳</span>
-            <div>
-              <strong style={{ fontSize: '0.88rem', color: 'var(--forest-green)', display: 'block' }}>
-                1TopupZone Wallet
-              </strong>
-              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                Balance:{' '}
-                <strong style={{ color: 'var(--forest-green)' }}>
-                  {walletBalance === null ? 'Sign in required' : `${walletBalance.toFixed(2)} USDT`}
-                </strong>
-              </span>
-            </div>
-          </div>
-          <Link
-            to="/wallet"
-            style={{
-              fontSize: '0.74rem',
-              fontWeight: 700,
-              color: '#059669',
-              background: 'rgba(16,185,129,0.12)',
-              padding: '5px 11px',
-              borderRadius: 999,
-            }}
-          >
-            + Add Balance
-          </Link>
-        </div>
-
-        <div className="sticky-action-row">
-          <div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{hintText}</div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--forest-green)' }}>
-              {selectedPack ? `${finalPrice.toFixed(2)} USDT` : '--'}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="neu-btn pink-btn"
-            disabled={!selectedPack || isMaintenanceMode}
-            onClick={() => {
-              if (!selectedPack) return;
-              setCheckoutModalOpen(true);
-            }}
-          >
-            {stage === 'receipt' ? 'View Receipt' : 'Continue Checkout'}
-          </button>
-        </div>
       </div>
 
       {/* Checkout Popup Modal (Account ID / Server / Promo / Order Confirmation) */}
