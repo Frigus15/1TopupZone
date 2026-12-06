@@ -34,7 +34,8 @@ export default function ProductPage() {
   const [verifying, setVerifying] = useState(false);
 
   const [selectedPack, setSelectedPack] = useState(null);
-  const [stage, setStage] = useState('select'); // 'select' | 'summary' | 'receipt' | 'failed'
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [stage, setStage] = useState('select'); // 'select' | 'receipt' | 'failed'
 
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState(null);
@@ -95,8 +96,36 @@ export default function ProductPage() {
   }, [gameId]);
 
   useEffect(() => {
+    setSelectedPack(null);
+    setCheckoutModalOpen(false);
+    setPlayerId('');
+    setZoneId('');
+    setCharname('');
+    setVerifiedIgn(null);
+    setVerifyError('');
+    setAppliedCoupon(null);
+    setCouponStatus(null);
+    setOrderReceipt(null);
+    setOrderFailure(null);
+    setStage('select');
+  }, [gameId]);
+
+  useEffect(() => {
     loadGame();
   }, [loadGame, user?.id, user?.role]);
+
+  useEffect(() => {
+    if (!checkoutModalOpen) return undefined;
+    document.body.classList.add('drawer-locked');
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !paying) setCheckoutModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.classList.remove('drawer-locked');
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [checkoutModalOpen, paying]);
 
   const schemaInfo = useMemo(() => {
     const schema = Array.isArray(game?.inputSchema) ? game.inputSchema : [];
@@ -116,7 +145,7 @@ export default function ProductPage() {
       setVerifiedIgn(null);
       setVerifyError('');
     }
-    if (stage === 'summary' || stage === 'failed') {
+    if (stage === 'failed') {
       setOrderFailure(null);
       setStage('select');
     }
@@ -312,15 +341,24 @@ export default function ProductPage() {
 
   const basePrice = selectedPack ? Number(selectedPack.price) : 0;
   const finalPrice = appliedCoupon && selectedPack ? Number(appliedCoupon.finalAmount) : basePrice;
-  const readyToReview = schemaInfo.isVoucher
-    ? Boolean(selectedPack && !isMaintenanceMode)
-    : Boolean(playerId.trim() && verifiedIgn && selectedPack && !isMaintenanceMode);
+  const hasRequiredInputs = schemaInfo.isVoucher
+    ? true
+    : Boolean(
+        playerId.trim() &&
+          (!schemaInfo.needsZone || zoneId.trim()) &&
+          (!schemaInfo.needsChar || charname.trim()) &&
+          (schemaInfo.isLoginMode || verifiedIgn)
+      );
+  const readyToOrder = Boolean(selectedPack && !isMaintenanceMode && hasRequiredInputs);
 
   let hintText = '';
   if (isMaintenanceMode) hintText = 'Maintenance mode active';
-  else if (!schemaInfo.isVoucher && (!playerId.trim() || !verifiedIgn)) hintText = 'Step 1: Verify ingame name first';
-  else if (!selectedPack) hintText = schemaInfo.isVoucher ? 'Select a voucher package' : 'Step 2: Select a package';
-  else hintText = schemaInfo.isVoucher ? `${selectedPack.name} • Instant PIN` : `${selectedPack.name} • ${verifiedIgn}`;
+  else if (!selectedPack) hintText = 'Select a package above to continue';
+  else if (!schemaInfo.isVoucher && !schemaInfo.isLoginMode && (!playerId.trim() || !verifiedIgn)) {
+    hintText = `${selectedPack.name} • Enter & verify Player ID`;
+  } else {
+    hintText = schemaInfo.isVoucher ? `${selectedPack.name} • Instant PIN` : `${selectedPack.name} • ${verifiedIgn || playerId}`;
+  }
 
   return (
     <div className="subpage-shell">
@@ -337,158 +375,24 @@ export default function ProductPage() {
           <div>
             <h1>{game.name}</h1>
             <p className="product-company-name">{game.publisher || 'Official Publisher'}</p>
-            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              <span className="product-instant-pill">Automated Injection &lt; 30s</span>
-              {game.pricingTier === 'reseller' && (
+            {game.pricingTier === 'reseller' && (
+              <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
                 <span className="product-instant-pill" style={{ background: '#0F766E', color: '#FFFFFF' }}>
                   Reseller Rate Active
                 </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Step 1: Credentials */}
+      {/* Step 1: Select Package First */}
       <div className="page-card">
-        <h2>{schemaInfo.isVoucher ? '1. Instant Digital Voucher Delivery' : '1. Enter Account Credentials'}</h2>
-
-        {game.fieldNotes && (
-          <div style={{ marginBottom: '0.85rem' }}>
-            <AlertBanner variant="info" title="Important Note" message={game.fieldNotes} />
-          </div>
-        )}
-
-        {schemaInfo.isVoucher ? (
-          <AlertBanner
-            variant="success"
-            title="Instant Digital Voucher / PIN"
-            message="No Player ID or password needed. Select a package below and confirm your order to receive your digital PIN instantly."
-          />
-        ) : (
-          <div className="subpage-form">
-            <div>
-              <label htmlFor="prodPlayerId">{schemaInfo.userField?.label || 'Player ID / User ID'}</label>
-              <input
-                id="prodPlayerId"
-                type={
-                  schemaInfo.userField?.type === 'email'
-                    ? 'email'
-                    : schemaInfo.userField?.type === 'password'
-                    ? 'password'
-                    : 'text'
-                }
-                className="subpage-input"
-                placeholder={`Enter ${schemaInfo.userField?.label || 'your in-game Player ID'}`}
-                value={playerId}
-                onChange={(e) => {
-                  setPlayerId(e.target.value);
-                  resetVerificationOnly();
-                }}
-              />
-            </div>
-
-            {(schemaInfo.needsZone || schemaInfo.serverField?.key) && (
-              <div>
-                <label htmlFor="prodZoneField">{schemaInfo.serverField?.label || 'Zone ID / Server ID'}</label>
-                {schemaInfo.serverOptions.length > 0 ? (
-                  <select
-                    id="prodZoneField"
-                    className="subpage-select"
-                    value={zoneId}
-                    onChange={(e) => {
-                      setZoneId(e.target.value);
-                      resetVerificationOnly();
-                    }}
-                  >
-                    <option value="">Select {schemaInfo.serverField?.label || 'Server'}...</option>
-                    {schemaInfo.serverOptions.map((o) => {
-                      const val = typeof o === 'object' ? o.value ?? o.id ?? '' : o;
-                      const label = typeof o === 'object' ? o.label ?? val : o;
-                      return (
-                        <option key={String(val)} value={String(val)}>
-                          {label}
-                        </option>
-                      );
-                    })}
-                  </select>
-                ) : (
-                  <input
-                    id="prodZoneField"
-                    type={schemaInfo.serverField?.type === 'password' ? 'password' : 'text'}
-                    className="subpage-input"
-                    placeholder={
-                      schemaInfo.serverField?.type === 'password'
-                        ? `Enter ${schemaInfo.serverField.label}`
-                        : 'e.g. 2049'
-                    }
-                    value={zoneId}
-                    onChange={(e) => {
-                      setZoneId(e.target.value);
-                      resetVerificationOnly();
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            {schemaInfo.needsChar && (
-              <div>
-                <label htmlFor="prodCharname">{schemaInfo.charField?.label || 'Character Name'}</label>
-                <input
-                  id="prodCharname"
-                  type="text"
-                  className="subpage-input"
-                  placeholder={`Enter ${schemaInfo.charField?.label || 'Character Name'}`}
-                  value={charname}
-                  onChange={(e) => setCharname(e.target.value)}
-                />
-              </div>
-            )}
-
-            {!schemaInfo.isLoginMode && (
-              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                <button
-                  type="button"
-                  className="neu-btn primary-btn"
-                  disabled={verifying}
-                  onClick={handleVerifyPlayer}
-                >
-                  {verifying
-                    ? 'Verifying...'
-                    : verifiedIgn
-                    ? `✓ Verified: ${verifiedIgn}`
-                    : 'Verify Ingame Name'}
-                </button>
-              </div>
-            )}
-
-            {verifiedIgn && !schemaInfo.isLoginMode && (
-              <AlertBanner
-                variant="success"
-                title="Player Verified"
-                message={`${verifiedIgn} (${verifiedRegion})`}
-              />
-            )}
-
-            {verifyError && (
-              <AlertBanner
-                variant="error"
-                title="Verification Failed"
-                message={verifyError}
-                actionLabel="Retry"
-                onAction={handleVerifyPlayer}
-              />
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Step 2: Packages */}
-      <div className="page-card">
-        <h2>2. Select Recharge Package</h2>
+        <h2>1. Select Recharge Package</h2>
         <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-          Direct in-game injection guaranteed at lowest USDT rates.
+          {schemaInfo.isVoucher
+            ? 'Choose a voucher package to open instant checkout.'
+            : 'Choose a recharge package to enter your ID details and complete checkout.'}
         </p>
 
         {(!game.packages || game.packages.length === 0) ? (
@@ -511,6 +415,9 @@ export default function ProductPage() {
                   setAppliedCoupon(null);
                   setCouponStatus(null);
                   setOrderFailure(null);
+                  setOrderReceipt(null);
+                  setStage('select');
+                  setCheckoutModalOpen(true);
                 }}
               >
                 {p.discount && <span className="pack-tag-badge">{p.discount}</span>}
@@ -522,33 +429,116 @@ export default function ProductPage() {
         )}
       </div>
 
-      {/* Sticky Checkout Dock */}
+      {/* Compact Sticky Wallet Bar */}
       <div className="sticky-payment-dock">
-        {stage === 'select' && (
-          <>
+        <div className="sticky-wallet-row">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <span style={{ fontSize: '1.25rem' }}>💳</span>
+            <div>
+              <strong style={{ fontSize: '0.88rem', color: 'var(--forest-green)', display: 'block' }}>
+                1TopupZone Wallet
+              </strong>
+              <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                Balance:{' '}
+                <strong style={{ color: 'var(--forest-green)' }}>
+                  {walletBalance === null ? 'Sign in required' : `${walletBalance.toFixed(2)} USDT`}
+                </strong>
+              </span>
+            </div>
+          </div>
+          <Link
+            to="/wallet"
+            style={{
+              fontSize: '0.74rem',
+              fontWeight: 700,
+              color: '#059669',
+              background: 'rgba(16,185,129,0.12)',
+              padding: '5px 11px',
+              borderRadius: 999,
+            }}
+          >
+            + Add Balance
+          </Link>
+        </div>
+
+        <div className="sticky-action-row">
+          <div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{hintText}</div>
+            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--forest-green)' }}>
+              {selectedPack ? `${finalPrice.toFixed(2)} USDT` : '--'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="neu-btn pink-btn"
+            disabled={!selectedPack || isMaintenanceMode}
+            onClick={() => {
+              if (!selectedPack) return;
+              setCheckoutModalOpen(true);
+            }}
+          >
+            {stage === 'receipt' ? 'View Receipt' : 'Continue Checkout'}
+          </button>
+        </div>
+      </div>
+
+      {/* Checkout Popup Modal (Account ID / Server / Promo / Order Confirmation) */}
+      {checkoutModalOpen && selectedPack && (
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !paying) setCheckoutModalOpen(false);
+          }}
+        >
+          <div className="modal-card checkout-modal-card" role="dialog" aria-modal="true" aria-labelledby="checkoutModalTitle">
+            <button
+              type="button"
+              className="modal-close-btn"
+              aria-label="Close checkout"
+              disabled={paying}
+              onClick={() => setCheckoutModalOpen(false)}
+            >
+              ✕
+            </button>
+
+            <div className="checkout-modal-head">
+              <img
+                src={game.image || FALLBACK_IMG}
+                alt={game.name}
+                className="checkout-modal-thumb"
+                onError={(e) => {
+                  e.currentTarget.src = FALLBACK_IMG;
+                }}
+              />
+              <div>
+                <h3 id="checkoutModalTitle" style={{ fontSize: '1.08rem', fontWeight: 800, color: 'var(--forest-green)', margin: 0 }}>
+                  {game.name}
+                </h3>
+                <span className="checkout-pack-pill">
+                  {selectedPack.name} • {Number(selectedPack.price).toFixed(2)} USDT
+                </span>
+              </div>
+            </div>
+
             <div className="sticky-wallet-row">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                <span style={{ fontSize: '1.25rem' }}>💳</span>
-                <div>
-                  <strong style={{ fontSize: '0.88rem', color: 'var(--forest-green)', display: 'block' }}>
-                    1TopupZone Wallet
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                <span style={{ fontSize: '1.1rem' }}>💳</span>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  Wallet:{' '}
+                  <strong style={{ color: 'var(--forest-green)' }}>
+                    {walletBalance === null ? 'Sign in required' : `${walletBalance.toFixed(2)} USDT`}
                   </strong>
-                  <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                    Balance:{' '}
-                    <strong style={{ color: 'var(--forest-green)' }}>
-                      {walletBalance === null ? 'Sign in required' : `${walletBalance.toFixed(2)} USDT`}
-                    </strong>
-                  </span>
-                </div>
+                </span>
               </div>
               <Link
                 to="/wallet"
+                onClick={() => setCheckoutModalOpen(false)}
                 style={{
-                  fontSize: '0.74rem',
+                  fontSize: '0.72rem',
                   fontWeight: 700,
                   color: '#059669',
                   background: 'rgba(16,185,129,0.12)',
-                  padding: '5px 11px',
+                  padding: '4px 10px',
                   borderRadius: 999,
                 }}
               >
@@ -556,218 +546,325 @@ export default function ProductPage() {
               </Link>
             </div>
 
-            <div className="sticky-action-row">
-              <div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{hintText}</div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--forest-green)' }}>
-                  {basePrice.toFixed(2)} USDT
+            {stage === 'select' && (
+              <>
+                {game.fieldNotes && (
+                  <AlertBanner variant="info" title="Important Note" message={game.fieldNotes} />
+                )}
+
+                {schemaInfo.isVoucher ? (
+                  <AlertBanner
+                    variant="success"
+                    title="Instant Digital Voucher / PIN"
+                    message="No Player ID or password needed. Confirm your order below to receive your digital PIN."
+                  />
+                ) : (
+                  <div className="subpage-form">
+                    <div>
+                      <label htmlFor="prodPlayerId">{schemaInfo.userField?.label || 'Player ID / User ID'}</label>
+                      <input
+                        id="prodPlayerId"
+                        type={
+                          schemaInfo.userField?.type === 'email'
+                            ? 'email'
+                            : schemaInfo.userField?.type === 'password'
+                            ? 'password'
+                            : 'text'
+                        }
+                        className="subpage-input"
+                        placeholder={`Enter ${schemaInfo.userField?.label || 'your in-game Player ID'}`}
+                        value={playerId}
+                        onChange={(e) => {
+                          setPlayerId(e.target.value);
+                          resetVerificationOnly();
+                        }}
+                      />
+                    </div>
+
+                    {(schemaInfo.needsZone || schemaInfo.serverField?.key) && (
+                      <div>
+                        <label htmlFor="prodZoneField">{schemaInfo.serverField?.label || 'Zone ID / Server ID'}</label>
+                        {schemaInfo.serverOptions.length > 0 ? (
+                          <select
+                            id="prodZoneField"
+                            className="subpage-select"
+                            value={zoneId}
+                            onChange={(e) => {
+                              setZoneId(e.target.value);
+                              resetVerificationOnly();
+                            }}
+                          >
+                            <option value="">Select {schemaInfo.serverField?.label || 'Server'}...</option>
+                            {schemaInfo.serverOptions.map((o) => {
+                              const val = typeof o === 'object' ? o.value ?? o.id ?? '' : o;
+                              const label = typeof o === 'object' ? o.label ?? val : o;
+                              return (
+                                <option key={String(val)} value={String(val)}>
+                                  {label}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        ) : (
+                          <input
+                            id="prodZoneField"
+                            type={schemaInfo.serverField?.type === 'password' ? 'password' : 'text'}
+                            className="subpage-input"
+                            placeholder={
+                              schemaInfo.serverField?.type === 'password'
+                                ? `Enter ${schemaInfo.serverField.label}`
+                                : 'e.g. 2049'
+                            }
+                            value={zoneId}
+                            onChange={(e) => {
+                              setZoneId(e.target.value);
+                              resetVerificationOnly();
+                            }}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {schemaInfo.needsChar && (
+                      <div>
+                        <label htmlFor="prodCharname">{schemaInfo.charField?.label || 'Character Name'}</label>
+                        <input
+                          id="prodCharname"
+                          type="text"
+                          className="subpage-input"
+                          placeholder={`Enter ${schemaInfo.charField?.label || 'Character Name'}`}
+                          value={charname}
+                          onChange={(e) => setCharname(e.target.value)}
+                        />
+                      </div>
+                    )}
+
+                    {!schemaInfo.isLoginMode && (
+                      <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className="neu-btn primary-btn"
+                          disabled={verifying}
+                          onClick={handleVerifyPlayer}
+                        >
+                          {verifying
+                            ? 'Verifying...'
+                            : verifiedIgn
+                            ? `✓ Verified: ${verifiedIgn}`
+                            : 'Verify Ingame Name'}
+                        </button>
+                      </div>
+                    )}
+
+                    {verifiedIgn && !schemaInfo.isLoginMode && (
+                      <AlertBanner
+                        variant="success"
+                        title="Player Verified"
+                        message={`${verifiedIgn} (${verifiedRegion})`}
+                      />
+                    )}
+
+                    {verifyError && (
+                      <AlertBanner
+                        variant="error"
+                        title="Verification Failed"
+                        message={verifyError}
+                        actionLabel="Retry"
+                        onAction={handleVerifyPlayer}
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <input
+                    type="text"
+                    className="subpage-input"
+                    placeholder="Promo / Coupon Code (optional)"
+                    style={{ flex: 1, textTransform: 'uppercase' }}
+                    value={couponInput}
+                    onChange={(e) => setCouponInput(e.target.value)}
+                  />
+                  <button type="button" className="neu-btn" onClick={handleApplyCoupon}>
+                    Apply
+                  </button>
+                </div>
+
+                {couponStatus && (
+                  <AlertBanner
+                    variant={couponStatus.ok ? 'success' : 'error'}
+                    title={couponStatus.ok ? 'Coupon Applied' : 'Invalid Coupon'}
+                    message={couponStatus.text}
+                    onDismiss={() => setCouponStatus(null)}
+                  />
+                )}
+
+                <div className="summary-box">
+                  <div className="summary-row">
+                    <span style={{ color: 'var(--text-muted)' }}>Package:</span>
+                    <strong style={{ color: 'var(--forest-green)' }}>{selectedPack.name}</strong>
+                  </div>
+                  <div className="summary-row">
+                    <span style={{ color: 'var(--text-muted)' }}>Account / IGN:</span>
+                    <strong style={{ color: 'var(--forest-green)' }}>
+                      {schemaInfo.isVoucher
+                        ? 'Instant Digital PIN'
+                        : playerId.trim()
+                        ? `${playerId.trim()}${verifiedIgn ? ` (${verifiedIgn})` : ''}`
+                        : 'Enter ID above'}
+                    </strong>
+                  </div>
+                  {appliedCoupon && (
+                    <div className="summary-row">
+                      <span style={{ color: 'var(--text-muted)' }}>Promo Discount:</span>
+                      <strong className="green-text">-{Number(appliedCoupon.discountAmount).toFixed(2)} USDT</strong>
+                    </div>
+                  )}
+                  <div className="summary-row">
+                    <span style={{ color: 'var(--text-muted)' }}>Gateway Fee:</span>
+                    <strong className="green-text">0.00 USDT</strong>
+                  </div>
+                  <hr style={{ border: 0, borderTop: '1px dashed var(--butter-cream-border)' }} />
+                  <div className="summary-row" style={{ alignItems: 'baseline' }}>
+                    <span style={{ fontWeight: 700, color: 'var(--forest-green)' }}>Total Payable:</span>
+                    <strong style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--hot-pink)' }}>
+                      {finalPrice.toFixed(2)} USDT
+                    </strong>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.65rem' }}>
+                  <button
+                    type="button"
+                    className="neu-btn"
+                    disabled={paying}
+                    onClick={() => setCheckoutModalOpen(false)}
+                  >
+                    Change Pack
+                  </button>
+                  <button
+                    type="button"
+                    className="neu-btn pink-btn"
+                    style={{ flex: 1 }}
+                    disabled={!readyToOrder || paying}
+                    onClick={handlePayNow}
+                  >
+                    {paying ? 'Processing Wallet Payment...' : 'Confirm & Pay'}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {stage === 'failed' && orderFailure && (
+              <div className="order-failed-box" role="alert">
+                <h3>
+                  {orderFailure.insufficient
+                    ? 'Insufficient Wallet Balance'
+                    : orderFailure.refunded
+                    ? 'Order Dispatch Failed — Refunded Automatically'
+                    : 'Order Failed'}
+                </h3>
+                <p style={{ fontSize: '0.88rem', lineHeight: 1.5 }}>{orderFailure.message}</p>
+
+                <div className="order-failed-meta">
+                  {orderFailure.orderId && (
+                    <span>
+                      Order Ref: <strong className="mono">{orderFailure.orderId}</strong>
+                    </span>
+                  )}
+                  {orderFailure.refunded && orderFailure.refundAmount != null && (
+                    <span className="green-text">
+                      Refunded: +{Number(orderFailure.refundAmount).toFixed(2)} USDT
+                    </span>
+                  )}
+                  {walletBalance !== null && (
+                    <span>
+                      Current Balance: <strong>{walletBalance.toFixed(2)} USDT</strong>
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginTop: 4 }}>
+                  {orderFailure.insufficient ? (
+                    <Link to="/wallet" onClick={() => setCheckoutModalOpen(false)} className="neu-btn pink-btn">
+                      Add Balance in Wallet
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      className="neu-btn pink-btn"
+                      disabled={paying}
+                      onClick={handlePayNow}
+                    >
+                      {paying ? 'Retrying...' : 'Retry Order'}
+                    </button>
+                  )}
+                  <button type="button" className="neu-btn" onClick={() => setStage('select')}>
+                    Edit Details
+                  </button>
+                  <Link to="/queries" onClick={() => setCheckoutModalOpen(false)} className="neu-btn">
+                    Contact Support
+                  </Link>
                 </div>
               </div>
-              <button
-                type="button"
-                className="neu-btn pink-btn"
-                disabled={!readyToReview}
-                onClick={() => {
-                  setOrderFailure(null);
-                  setStage('summary');
-                }}
-              >
-                Confirm Order
-              </button>
-            </div>
-          </>
-        )}
-
-        {stage === 'summary' && selectedPack && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--forest-green)' }}>📋 Order Summary</h3>
-              <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--hot-pink)' }}>Wallet Payment</span>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                type="text"
-                className="subpage-input"
-                placeholder="Promo / Coupon Code (optional)"
-                style={{ flex: 1, textTransform: 'uppercase' }}
-                value={couponInput}
-                onChange={(e) => setCouponInput(e.target.value)}
-              />
-              <button type="button" className="neu-btn" onClick={handleApplyCoupon}>
-                Apply
-              </button>
-            </div>
-
-            {couponStatus && (
-              <AlertBanner
-                variant={couponStatus.ok ? 'success' : 'error'}
-                title={couponStatus.ok ? 'Coupon Applied' : 'Invalid Coupon'}
-                message={couponStatus.text}
-                onDismiss={() => setCouponStatus(null)}
-              />
             )}
 
-            <div className="summary-box">
-              <div className="summary-row">
-                <span style={{ color: 'var(--text-muted)' }}>Game &amp; Package:</span>
-                <strong style={{ color: 'var(--forest-green)' }}>
-                  {game.name} • {selectedPack.name}
-                </strong>
-              </div>
-              <div className="summary-row">
-                <span style={{ color: 'var(--text-muted)' }}>Player ID &amp; IGN:</span>
-                <strong style={{ color: 'var(--forest-green)' }}>
-                  {schemaInfo.isVoucher ? 'Instant Digital PIN Delivery' : `${playerId} (${verifiedIgn || 'Unverified'})`}
-                </strong>
-              </div>
-              <div className="summary-row">
-                <span style={{ color: 'var(--text-muted)' }}>Payment Method:</span>
-                <strong>1TopupZone USDT Wallet</strong>
-              </div>
-              {appliedCoupon && (
-                <div className="summary-row">
-                  <span style={{ color: 'var(--text-muted)' }}>Promo Discount:</span>
-                  <strong className="green-text">-{Number(appliedCoupon.discountAmount).toFixed(2)} USDT</strong>
+            {stage === 'receipt' && orderReceipt && (
+              <div className="receipt-box">
+                <div className="receipt-row">
+                  <span>Order:</span>
+                  <strong className="pink-text">{orderReceipt.orderId}</strong>
                 </div>
-              )}
-              <div className="summary-row">
-                <span style={{ color: 'var(--text-muted)' }}>Gateway Fee:</span>
-                <strong className="green-text">0.00 USDT</strong>
-              </div>
-              <hr style={{ border: 0, borderTop: '1px dashed var(--butter-cream-border)' }} />
-              <div className="summary-row" style={{ alignItems: 'baseline' }}>
-                <span style={{ fontWeight: 700, color: 'var(--forest-green)' }}>Total Payable:</span>
-                <strong style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--hot-pink)' }}>
-                  {finalPrice.toFixed(2)} USDT
-                </strong>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.65rem' }}>
-              <button type="button" className="neu-btn" onClick={() => setStage('select')}>
-                ← Edit
-              </button>
-              <button
-                type="button"
-                className="neu-btn pink-btn"
-                style={{ flex: 1 }}
-                disabled={paying}
-                onClick={handlePayNow}
-              >
-                {paying ? 'Processing Wallet Payment...' : 'Confirm Order'}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {stage === 'failed' && orderFailure && (
-          <div className="order-failed-box" role="alert">
-            <h3>
-              {orderFailure.insufficient
-                ? 'Insufficient Wallet Balance'
-                : orderFailure.refunded
-                ? 'Order Dispatch Failed — Refunded Automatically'
-                : 'Order Failed'}
-            </h3>
-            <p style={{ fontSize: '0.88rem', lineHeight: 1.5 }}>{orderFailure.message}</p>
-
-            <div className="order-failed-meta">
-              {orderFailure.orderId && (
-                <span>
-                  Order Ref: <strong className="mono">{orderFailure.orderId}</strong>
-                </span>
-              )}
-              {orderFailure.refunded && orderFailure.refundAmount != null && (
-                <span className="green-text">
-                  Refunded: +{Number(orderFailure.refundAmount).toFixed(2)} USDT
-                </span>
-              )}
-              {walletBalance !== null && (
-                <span>
-                  Current Balance: <strong>{walletBalance.toFixed(2)} USDT</strong>
-                </span>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginTop: 4 }}>
-              {orderFailure.insufficient ? (
-                <Link to="/wallet" className="neu-btn pink-btn">
-                  Add Balance in Wallet
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  className="neu-btn pink-btn"
-                  disabled={paying}
-                  onClick={handlePayNow}
-                >
-                  {paying ? 'Retrying...' : 'Retry Order'}
-                </button>
-              )}
-              <button type="button" className="neu-btn" onClick={() => setStage('select')}>
-                Edit Order Details
-              </button>
-              <Link to="/queries" className="neu-btn">
-                Contact Support
-              </Link>
-            </div>
-          </div>
-        )}
-
-        {stage === 'receipt' && orderReceipt && (
-          <div className="receipt-box">
-            <div className="receipt-row">
-              <span>Order:</span>
-              <strong className="pink-text">{orderReceipt.orderId}</strong>
-            </div>
-            {orderReceipt.reference && (
-              <div className="receipt-row">
-                <span>Reference:</span>
-                <span className="mono">{orderReceipt.reference}</span>
+                {orderReceipt.reference && (
+                  <div className="receipt-row">
+                    <span>Reference:</span>
+                    <span className="mono">{orderReceipt.reference}</span>
+                  </div>
+                )}
+                <div className="receipt-row">
+                  <span>IGN:</span>
+                  <strong>{orderReceipt.ign}</strong>
+                </div>
+                <div className="receipt-row">
+                  <span>Paid:</span>
+                  <strong>{Number(orderReceipt.amount).toFixed(2)} USDT</strong>
+                </div>
+                {orderReceipt.voucher && (
+                  <div className="receipt-row">
+                    <span>Voucher PIN:</span>
+                    <strong className="pink-text mono">{orderReceipt.voucher}</strong>
+                  </div>
+                )}
+                {orderReceipt.sn && (
+                  <div className="receipt-row">
+                    <span>Serial No:</span>
+                    <span className="mono">{orderReceipt.sn}</span>
+                  </div>
+                )}
+                <div className="receipt-row">
+                  <span>Status:</span>
+                  <span className="green-text">
+                    🟢 {orderReceipt.status} ({orderReceipt.apiLatency})
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: '0.65rem', marginTop: '0.85rem', alignItems: 'center' }}>
+                  <button type="button" className="neu-btn" onClick={() => setCheckoutModalOpen(false)}>
+                    Done
+                  </button>
+                  <Link
+                    to={`/track-order?orderId=${encodeURIComponent(orderReceipt.orderId)}`}
+                    onClick={() => setCheckoutModalOpen(false)}
+                    className="neu-btn primary-btn"
+                    style={{ flex: 1, textAlign: 'center' }}
+                  >
+                    Track Delivery Status →
+                  </Link>
+                </div>
               </div>
             )}
-            <div className="receipt-row">
-              <span>IGN:</span>
-              <strong>{orderReceipt.ign}</strong>
-            </div>
-            <div className="receipt-row">
-              <span>Paid:</span>
-              <strong>{Number(orderReceipt.amount).toFixed(2)} USDT</strong>
-            </div>
-            {orderReceipt.voucher && (
-              <div className="receipt-row">
-                <span>Voucher PIN:</span>
-                <strong className="pink-text mono">{orderReceipt.voucher}</strong>
-              </div>
-            )}
-            {orderReceipt.sn && (
-              <div className="receipt-row">
-                <span>Serial No:</span>
-                <span className="mono">{orderReceipt.sn}</span>
-              </div>
-            )}
-            <div className="receipt-row">
-              <span>Status:</span>
-              <span className="green-text">
-                🟢 {orderReceipt.status} ({orderReceipt.apiLatency})
-              </span>
-            </div>
-            <Link
-              to={`/track-order?orderId=${encodeURIComponent(orderReceipt.orderId)}`}
-              style={{
-                display: 'block',
-                textAlign: 'center',
-                marginTop: '0.7rem',
-                fontWeight: 700,
-                color: 'var(--forest-green)',
-              }}
-            >
-              Track Delivery Status →
-            </Link>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
