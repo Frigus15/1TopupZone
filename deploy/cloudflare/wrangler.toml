@@ -1,0 +1,9 @@
+name = "topupzone-keepalive"
+main = "keepalive-worker.js"
+compatibility_date = "2024-11-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+TARGET_URL = "https://1topupzone.com/api/health"

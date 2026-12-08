@@ -5003,6 +5003,7 @@ app.use((err, req, res, next) => {
 
 // ==================== HEALTH CHECK (Oracle Load Balancer / Reverse Proxy / PM2) ====================
 app.get(['/healthz', '/api/health'], (req, res) => {
+  res.set('Cache-Control', 'no-store');
   res.json({
     ok: true,
     status: 'healthy',
