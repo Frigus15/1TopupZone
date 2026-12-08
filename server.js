@@ -454,7 +454,8 @@ async function ensureDbReadyMiddleware(req, res, next) {
   try {
     await db.ensureReady();
     // Lightweight throttled catch-up check for overdue scheduled auto-rate syncs (serverless & sleep resilient)
-    if (req.path.startsWith('/api') && req.path !== '/api/cron/sync-rates' && (Date.now() - lastAutoSyncDueCheckAt) > 30000) {
+    const fullUrl = String(req.originalUrl || '');
+    if (fullUrl.startsWith('/api') && !fullUrl.startsWith('/api/cron/sync-rates') && (Date.now() - lastAutoSyncDueCheckAt) > 30000) {
       lastAutoSyncDueCheckAt = Date.now();
       maybeRunDueAutoRateSync('request_catchup').catch(() => {});
     }
@@ -835,8 +836,8 @@ app.get('/api/admin/overview', requireAdminAuth, async (req, res) => {
   const smileConfigured = smileOne.isConfigured();
   const [topixRes, smileBrRes, smilePhRes] = await Promise.all([
     TOPIX_CONFIG.apiKey ? topix.getBalance().catch(() => null) : Promise.resolve(null),
-    smileConfigured ? smileOne.queryPoints({ region: 'br' }).catch(() => null) : Promise.resolve(null),
-    smileConfigured ? smileOne.queryPoints({ region: 'ph' }).catch(() => null) : Promise.resolve(null)
+    smileConfigured ? smileOne.queryPoints({ product: 'mobilelegends', region: 'br' }).catch(() => null) : Promise.resolve(null),
+    smileConfigured ? smileOne.queryPoints({ product: 'mobilelegends', region: 'ph' }).catch(() => null) : Promise.resolve(null)
   ]);
 
   // Live Topix balance
@@ -2748,16 +2749,20 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
       enabled,
       intervalMinutes,
       nextRunAt: enabled
-        ? new Date(Date.now() + intervalMinutes * 60 * 1000).toISOString()
+        ? (shouldRunImmediately && !runNow
+          ? new Date().toISOString()
+          : new Date(Date.now() + intervalMinutes * 60 * 1000).toISOString())
         : null,
       lastError: enabled ? null : current.lastError
     };
     await db.setSetting('auto_rate_sync_config', nextConfig);
 
     let syncSummary = null;
-    if (shouldRunImmediately) {
+    if (runNow && enabled) {
       const exec = await maybeRunDueAutoRateSync('auto_scheduler', { force: true });
       syncSummary = exec.result || null;
+    } else if (shouldRunImmediately) {
+      maybeRunDueAutoRateSync('auto_scheduler', { force: true }).catch(() => {});
     }
 
     await rescheduleAutoRateSync();
@@ -4904,7 +4909,7 @@ app.get('/api/admin/smileone/balance', requireAdminAuth, async (req, res) => {
     });
   }
   try {
-    const product = req.query.product ? String(req.query.product).trim() : undefined;
+    const product = req.query.product ? String(req.query.product).trim() : 'mobilelegends';
     const region = smileOne.normalizeRegion(req.query.region) || 'br';
     const data = await smileOne.queryPoints({ product, region });
     if (!data.ok) {

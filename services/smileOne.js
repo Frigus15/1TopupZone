@@ -181,9 +181,9 @@ function isSmileOk(res) {
   return Boolean(res && (res.status === 200 || res.status === '200' || res.code === 200 || res.code === '200'));
 }
 
-async function queryPoints({ product, region } = {}) {
-  const params = {};
-  if (product) params.product = String(product).trim();
+async function queryPoints({ product = 'mobilelegends', region } = {}) {
+  const cleanProduct = String(product || 'mobilelegends').trim();
+  const params = { product: cleanProduct };
   const res = await smileOnePost('/smilecoin/api/querypoints', params, { region });
   const ok = isSmileOk(res);
   const rawBalance =
@@ -257,8 +257,12 @@ async function getRole({ product, productid = '', userid, zoneid = '', region })
   const username = String(
     res?.username ??
     res?.nickname ??
+    res?.rolename ??
+    res?.role_name ??
     res?.data?.username ??
     res?.data?.nickname ??
+    res?.data?.rolename ??
+    res?.data?.role_name ??
     res?.data?.role ??
     res?.role ??
     ''

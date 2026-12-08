@@ -180,7 +180,13 @@ export default function ProductPage() {
       const data = await apiRequest('/api/verify-id', {
         method: 'POST',
         timeoutMs: 14000,
-        body: { gameId: game.id, playerId: pid, zoneId: zid, charname: cval || undefined },
+        body: {
+          gameId: game.id,
+          productid: selectedPack?.denom || undefined,
+          playerId: pid,
+          zoneId: zid,
+          charname: cval || undefined,
+        },
       });
       const player = data.player || data.data;
       if (data.success && player?.ign) {

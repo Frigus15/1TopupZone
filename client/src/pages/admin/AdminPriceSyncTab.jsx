@@ -57,7 +57,7 @@ export default function AdminPriceSyncTab({
         const res = await adminRequest(
           `/api/admin/price-sync/preview?profitPercent=${m}&resellerProfitPercent=${isNaN(rm) ? m : rm}&smileCoinRate=${encodeURIComponent(sr || '')}&gameId=${encodeURIComponent(sc)}&live=${live ? '1' : '0'}`,
           {},
-          { onUnauthorized }
+          { timeoutMs: live ? 95000 : 25000, onUnauthorized }
         );
         if (res.success && res.preview) {
           setPreviewItems(res.preview);
@@ -166,7 +166,7 @@ export default function AdminPriceSyncTab({
       const res = await adminRequest(
         '/api/admin/price-sync/auto-config',
         { method: 'POST', body: payload },
-        { onUnauthorized }
+        { timeoutMs: runNow ? 95000 : 25000, onUnauthorized }
       );
       if (res.success) {
         if (res.defaultProfitPercent !== undefined) setSavedMargin(Number(res.defaultProfitPercent));
@@ -293,7 +293,7 @@ export default function AdminPriceSyncTab({
             live: true,
           },
         },
-        { onUnauthorized }
+        { timeoutMs: 95000, onUnauthorized }
       );
       if (res.success) {
         showToast(res.message, 'pink');
@@ -413,7 +413,7 @@ export default function AdminPriceSyncTab({
             </label>
             <input
               type="number"
-              step="0.0001"
+              step="any"
               min="0"
               className="subpage-input"
               placeholder="e.g. 0.0185"
@@ -474,7 +474,7 @@ export default function AdminPriceSyncTab({
             <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>Customer Profit (%)</label>
             <input
               type="number"
-              step="0.1"
+              step="any"
               min="0"
               className="subpage-input"
               value={profitInput}
@@ -486,7 +486,7 @@ export default function AdminPriceSyncTab({
             <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>Reseller Profit (%)</label>
             <input
               type="number"
-              step="0.1"
+              step="any"
               min="0"
               className="subpage-input"
               value={resellerProfitInput}
