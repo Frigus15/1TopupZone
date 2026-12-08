@@ -8,9 +8,22 @@ DOMAIN="${1:-}"
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_USER="${SUDO_USER:-$USER}"
 
+export DEBIAN_FRONTEND=noninteractive
+
+echo "==> [0/6] Ensuring swap space on low-memory VMs (<2GB RAM)..."
+TOTAL_MEM_MB="$(free -m | awk '/^Mem:/ {print $2}')"
+if [ -n "$TOTAL_MEM_MB" ] && [ "$TOTAL_MEM_MB" -lt 1800 ] && [ ! -f /swapfile ]; then
+  fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
 echo "==> [1/6] Installing Node.js 20 LTS, PM2, Caddy, and firewall utilities..."
 apt-get update -y
-apt-get install -y curl gnupg ca-certificates debian-keyring debian-archive-keyring apt-transport-https iptables-persistent
+apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+  curl gnupg ca-certificates debian-keyring debian-archive-keyring apt-transport-https iptables-persistent
 
 if ! command -v node >/dev/null 2>&1 || [ "$(node -v | cut -d. -f1 | tr -d v)" -lt 18 ]; then
   curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
