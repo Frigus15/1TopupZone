@@ -23,9 +23,11 @@ function inferSmileOneSlug(codeOrId = '', title = '') {
 function calcUsdt(baseUsdt, pct) {
   const b = Number(baseUsdt);
   const p = Number(pct);
-  if (!Number.isFinite(b) || b <= 0) return 0.99;
+  if (!Number.isFinite(b) || b <= 0) return 1.0;
   const m = Number.isFinite(p) ? p : 0;
-  return Math.max(0.01, Number((b * (1 + m / 100)).toFixed(2)));
+  const exact = Number((b * (1 + m / 100)).toFixed(6));
+  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
+  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
 }
 
 /**

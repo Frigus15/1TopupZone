@@ -5,6 +5,16 @@ import { useToast } from '../../context/ToastContext';
 
 const FALLBACK_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=200';
 
+function calcNextTenthUsdt(raw, pct = 0) {
+  const r = Number(raw);
+  const p = Number(pct);
+  if (!Number.isFinite(r) || r <= 0) return 0.1;
+  const m = Number.isFinite(p) ? p : 0;
+  const exact = Number((r * (1 + m / 100)).toFixed(6));
+  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
+  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
+}
+
 function sortAlpha(list) {
   return [...(list || [])].sort((a, b) => {
     const cmp = String(a?.name || '').trim().localeCompare(String(b?.name || '').trim(), undefined, { sensitivity: 'base' });
@@ -470,7 +480,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
             keys.length > 0
               ? keys.map((k) => {
                   const raw = Number(denoms[k]) || 1;
-                  const retail = Math.max(0.01, Number((raw * (1 + margin / 100)).toFixed(2)));
+                  const retail = calcNextTenthUsdt(raw, margin);
                   const numMatch = String(k).match(/(\d+)/);
                   return {
                     name: /[a-zA-Z]/.test(k) ? k : `${k} ${curr.name} ${curr.icon}`,
@@ -848,7 +858,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   type="number"
-                  step="0.0001"
+                  step="any"
                   className="subpage-input"
                   placeholder="Raw Rate"
                   value={editPkgForm.rawPrice}
@@ -859,14 +869,14 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                       ...editPkgForm,
                       rawPrice: e.target.value,
                       ...(Number.isFinite(r) && r > 0 && Number.isFinite(pct)
-                        ? { price: String(Math.max(0.01, Number((r * (1 + pct / 100)).toFixed(2)))) }
+                        ? { price: String(calcNextTenthUsdt(r, pct)) }
                         : {}),
                     });
                   }}
                 />
                 <input
                   type="number"
-                  step="0.5"
+                  step="any"
                   className="subpage-input"
                   placeholder="Profit %"
                   value={editPkgForm.profitPercent}
@@ -877,7 +887,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                       ...editPkgForm,
                       profitPercent: e.target.value,
                       ...(Number.isFinite(r) && r > 0 && Number.isFinite(pct)
-                        ? { price: String(Math.max(0.01, Number((r * (1 + pct / 100)).toFixed(2)))) }
+                        ? { price: String(calcNextTenthUsdt(r, pct)) }
                         : {}),
                     });
                   }}

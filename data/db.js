@@ -3269,7 +3269,9 @@ function normalizeRawRate(val, fallback = 0.99) {
 function computeRetailFromRaw(rawPrice, profitPercent = 0) {
   const raw = normalizeRawRate(rawPrice, 0.99);
   const margin = Number.isFinite(Number(profitPercent)) ? Number(profitPercent) : 0;
-  return Math.max(0.01, Number((raw * (1 + margin / 100)).toFixed(2)));
+  const exact = Number((raw * (1 + margin / 100)).toFixed(6));
+  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
+  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
 }
 
 function resolvePackageRawPrice(p) {

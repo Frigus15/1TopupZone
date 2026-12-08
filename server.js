@@ -2271,7 +2271,7 @@ app.post('/api/admin/topix/auto-import', requireAdminAuth, async (req, res) => {
     if (denomEntries.length > 0) {
       packages = denomEntries.map(([k, val], idx) => {
         const wholesalePrice = Number(val) || 1.00;
-        const retailPrice = Math.max(0.01, Number((wholesalePrice * (1 + savedMargin / 100)).toFixed(2)));
+        const retailPrice = db.computeRetailFromRaw(wholesalePrice, savedMargin);
         const packName = formatTopixPackageName(k, currencyInfo);
         const amount = parseTopixAmount(k);
 
