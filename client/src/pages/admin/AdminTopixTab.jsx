@@ -7,6 +7,8 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [status, setStatus] = useState(null);
+  const [outboundIp, setOutboundIp] = useState('');
+  const [checkingIp, setCheckingIp] = useState(false);
   const [smileStatus, setSmileStatus] = useState(null);
   const [smileBalance, setSmileBalance] = useState(null);
   const [games, setGames] = useState([]);
@@ -54,6 +56,26 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
   useEffect(() => {
     loadInfo();
   }, [loadInfo]);
+
+  async function handleCheckOutboundIp() {
+    setCheckingIp(true);
+    try {
+      const res = await adminRequest('/api/admin/outbound-ip', {}, { onUnauthorized });
+      if (res?.success && res.ip) {
+        setOutboundIp(res.ip);
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(res.ip).catch(() => {});
+        }
+        showToast(`Server Outbound IP: ${res.ip} (copied!)`, 'pink');
+      } else {
+        showToast(res?.error || 'Could not fetch server outbound IP', 'error');
+      }
+    } catch {
+      showToast('Failed to query server outbound IP', 'error');
+    } finally {
+      setCheckingIp(false);
+    }
+  }
 
   async function handleCheckBalance() {
     try {
@@ -202,11 +224,16 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
       <div className="admin-card">
         <div className="admin-card-head">
           <h3>🌐 Topix Wholesale Gateway</h3>
-          <button type="button" className="neu-btn pink-btn" onClick={handleCheckBalance}>
-            💰 Check Live Topix Balance
-          </button>
+          <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+            <button type="button" className="neu-btn" disabled={checkingIp} onClick={handleCheckOutboundIp}>
+              {checkingIp ? '⏳ Checking IP...' : '📡 Check Server IP'}
+            </button>
+            <button type="button" className="neu-btn pink-btn" onClick={handleCheckBalance}>
+              💰 Check Live Topix Balance
+            </button>
+          </div>
         </div>
-        <div className="subpage-grid-3">
+        <div className="subpage-grid-4">
           <div className="stat-tile">
             <span className="stat-tile-label">Configured Domain</span>
             <span style={{ fontWeight: 700 }}>{status?.domain || '-'}</span>
@@ -218,6 +245,12 @@ export default function AdminTopixTab({ onUnauthorized, onBalanceChecked }) {
           <div className="stat-tile">
             <span className="stat-tile-label">Gateway Mode</span>
             <span style={{ fontWeight: 700 }}>{status?.configured ? '🟢 Configured (Live)' : '🟡 Demo / Sandbox'}</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-tile-label">Server Outbound IP</span>
+            <span className="mono" style={{ fontWeight: 700 }}>
+              {outboundIp || 'Click "Check Server IP"'}
+            </span>
           </div>
         </div>
       </div>

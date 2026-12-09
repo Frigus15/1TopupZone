@@ -4890,6 +4890,42 @@ app.get('/api/topix/denominations/:game', requireAdminAuth, async (req, res) => 
   }
 });
 
+// ==================== ADMIN OUTBOUND IP DIAGNOSTIC (PROTECTED) ====================
+function fetchTextWithTimeout(url, timeoutMs = 4500) {
+  return new Promise((resolve, reject) => {
+    const client = url.startsWith('https:') ? https : http;
+    const req = client.get(url, { headers: { 'User-Agent': '1Topupzone-Admin/1.0' } }, (resp) => {
+      let body = '';
+      resp.on('data', (chunk) => {
+        body += chunk;
+      });
+      resp.on('end', () => {
+        if (resp.statusCode >= 200 && resp.statusCode < 300) resolve(body.trim());
+        else reject(new Error(`HTTP ${resp.statusCode}`));
+      });
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('Request timed out'));
+    });
+    req.on('error', reject);
+  });
+}
+
+app.get('/api/admin/outbound-ip', requireAdminAuth, async (req, res) => {
+  const probes = ['https://api.ipify.org', 'https://icanhazip.com', 'https://ifconfig.me/ip'];
+  for (const url of probes) {
+    try {
+      const ip = String(await fetchTextWithTimeout(url, 4500)).trim();
+      if (/^[0-9a-fA-F:.]{7,45}$/.test(ip)) {
+        return res.json({ success: true, ip, checkedAt: new Date().toISOString() });
+      }
+    } catch {
+      // Try next probe
+    }
+  }
+  res.status(502).json({ success: false, error: 'Could not determine server outbound IP right now.' });
+});
+
 // ==================== SMILE.ONE SPECIFIC ADMIN ENDPOINTS (PROTECTED) ====================
 
 app.get('/api/admin/smileone/status', requireAdminAuth, (req, res) => {

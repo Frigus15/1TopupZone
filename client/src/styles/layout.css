@@ -999,6 +999,12 @@ body.drawer-locked {
   gap: 1rem;
 }
 
+.subpage-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 1rem;
+}
+
 .stat-tile {
   padding: 1.2rem;
   border-radius: var(--radius-sm);
