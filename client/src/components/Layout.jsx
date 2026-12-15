@@ -277,19 +277,40 @@ export default function Layout() {
         <Outlet />
       </main>
 
-      <footer className="clean-site-footer">
-        <div className="footer-legal-links">
-          <Link to="/terms" className="footer-link-btn">Terms &amp; Conditions</Link>
-          <span className="footer-sep">•</span>
-          <Link to="/refund-policy" className="footer-link-btn">Refund &amp; Return Policy</Link>
-          <span className="footer-sep">•</span>
-          <Link to="/privacy-policy" className="footer-link-btn">Privacy Policy</Link>
-          <span className="footer-sep">•</span>
-          <Link to="/contact" className="footer-link-btn">Contact Us</Link>
+      <footer className="clean-site-footer ot-footer">
+        <div className="ot-footer-grid">
+          <div className="ot-footer-brand-col">
+            <Link to="/" className="ot-footer-logo">1TopupZone</Link>
+            <p className="ot-footer-tagline">
+              Official automated gaming top-up storefront with instant USDT wallet checkout and 24/7 order tracking.
+            </p>
+          </div>
+          <div className="ot-footer-col">
+            <h4>Explore</h4>
+            <Link to="/">Home</Link>
+            <a href="#gamesSection" onClick={handleGamesNav}>Games</a>
+            <Link to="/orders">Orders</Link>
+            <Link to="/dashboard">Dashboard</Link>
+            <Link to="/wallet">Wallet</Link>
+          </div>
+          <div className="ot-footer-col">
+            <h4>Help</h4>
+            <Link to="/queries">My Queries</Link>
+            <Link to="/track-order">Track Order</Link>
+            <Link to="/contact">Contact Us</Link>
+          </div>
+          <div className="ot-footer-col">
+            <h4>Legal</h4>
+            <Link to="/about">About Us</Link>
+            <Link to="/terms">Terms &amp; Conditions</Link>
+            <Link to="/refund-policy">Refund &amp; Return Policy</Link>
+            <Link to="/privacy-policy">Privacy Policy</Link>
+          </div>
         </div>
-        <p className="footer-copyright">
-          © 2026 1TopupZone • Official Automated Gaming Top-Up Platform • All Payments in USDT
-        </p>
+        <div className="ot-footer-bottom">
+          <span>© 2026 1TopupZone • All Payments in USDT</span>
+          <span>Secure payments • Instant delivery</span>
+        </div>
       </footer>
 
       <ChangePasswordModal />

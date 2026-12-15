@@ -6,47 +6,11 @@ import { useToast } from '../context/ToastContext';
 import AlertBanner from '../components/AlertBanner';
 import '../styles/home.css';
 
-const HERO_SLIDES = [
-  {
-    badge: 'WELCOME TO 1TOPUPZONE',
-    titlePrefix: 'INSTANT AUTOMATED ',
-    titlePink: 'USDT TOP-UP',
-    desc: 'Fast direct API in-game delivery in under 30 seconds • Safe, reliable & 100% Guaranteed',
-    chips: ['Instant API Delivery', '🛡️ Official Partner', '💎 Instant USDT Credits'],
-    bg: "linear-gradient(90deg, rgba(20,66,52,0.92) 0%, rgba(20,66,52,0.65) 55%, rgba(255,26,117,0.35) 100%), url('https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=1200&q=80')",
-  },
-  {
-    badge: 'LIVE API CHECK',
-    titlePrefix: 'FAST PLAYER ID ',
-    titlePink: 'VERIFICATION',
-    desc: 'Verify your in-game nickname instantly against official publisher servers before placing your order.',
-    chips: ['✓ Instant IGN Check', '🎯 ID Only'],
-    bg: "linear-gradient(90deg, rgba(20,66,52,0.92) 0%, rgba(20,66,52,0.65) 55%, rgba(255,26,117,0.35) 100%), url('https://images.unsplash.com/photo-1579373903781-fd5c0c30c4cd?auto=format&fit=crop&w=1200&q=80')",
-  },
-  {
-    badge: 'REAL-TIME CATALOG',
-    titlePrefix: 'OFFICIAL PACKS & ',
-    titlePink: 'WALLET CHECKOUT',
-    desc: 'Zero account password required • Direct publisher dispatch paid cleanly from your account wallet.',
-    chips: ['🔒 Account Safe', 'Instant Dispatch'],
-    bg: "linear-gradient(90deg, rgba(20,66,52,0.92) 0%, rgba(20,66,52,0.65) 55%, rgba(255,26,117,0.35) 100%), url('https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80')",
-  },
-];
-
 const FALLBACK_IMG =
   'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"><rect width="100%25" height="100%25" fill="%23144234"/><text x="50%25" y="54%25" fill="%23FAF4E8" font-family="sans-serif" font-size="42" font-weight="bold" text-anchor="middle">1T</text></svg>';
 
-const HERO_SPARKLES = [
-  { left: '16%', bottom: '6%', size: 6, dur: '6.8s', delay: '0s' },
-  { left: '34%', bottom: '14%', size: 8, dur: '8.2s', delay: '1.1s' },
-  { left: '52%', bottom: '4%', size: 5, dur: '7.4s', delay: '2.3s' },
-  { left: '68%', bottom: '18%', size: 7, dur: '9.1s', delay: '0.6s' },
-  { left: '81%', bottom: '8%', size: 6, dur: '7.9s', delay: '1.8s' },
-  { left: '90%', bottom: '12%', size: 5, dur: '8.6s', delay: '2.9s' },
-];
-
 export default function HomePage() {
-  const { user } = useAuth();
+  const { user, openAuthModal } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -57,10 +21,8 @@ export default function HomePage() {
   const [gamesError, setGamesError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [slideIdx, setSlideIdx] = useState(0);
 
   const searchHeaderRef = useRef(null);
-  const swipeStartX = useRef(null);
 
   const loadGames = useCallback(async () => {
     setLoadingGames(true);
@@ -88,13 +50,6 @@ export default function HomePage() {
   useEffect(() => {
     loadGames();
   }, [loadGames, user?.id, user?.role]);
-
-  useEffect(() => {
-    const id = setInterval(() => {
-      setSlideIdx((prev) => (prev + 1) % HERO_SLIDES.length);
-    }, 5000);
-    return () => clearInterval(id);
-  }, []);
 
   useEffect(() => {
     function handleOutsideClick(e) {
@@ -188,174 +143,128 @@ export default function HomePage() {
   }
 
   const walletBalance = Number(user?.walletBalance || 0).toFixed(2);
+  const hourNow = new Date().getHours();
+  const greetingText = hourNow < 12 ? 'Good morning' : hourNow < 17 ? 'Good afternoon' : 'Good evening';
+  const quickGames = useMemo(() => {
+    const trendingFirst = games.filter((g) => g.isTrending);
+    const rest = games.filter((g) => !g.isTrending);
+    return [...trendingFirst, ...rest].slice(0, 4);
+  }, [games]);
 
   return (
-    <div className="app-layout">
-      {/* Left Floating Widgets */}
-      <aside className="side-panel left-panel">
-        <div className="neu-card balance-widget">
-          <div className="card-head">
-            <span className="widget-subtitle">TOTAL BALANCE</span>
-            <Link to="/wallet" className="neu-icon-btn small-btn" title="Add Funds">
-              +
-            </Link>
+    <div className="ot-home-wrap">
+      {/* Full-Bleed Dark Obsidian Hero Header (OneTopup Style) */}
+      <section className="ot-hero-banner">
+        <div className="ot-hero-inner">
+          <div className="ot-hero-left">
+            <span className="ot-greeting-text">
+              {greetingText}
+              {user?.username ? `, ${user.username}` : ''} 👋
+            </span>
+            <div className="ot-hero-cta-row">
+              <button
+                type="button"
+                className="ot-btn-chrome"
+                onClick={() => document.getElementById('gamesSection')?.scrollIntoView({ behavior: 'smooth' })}
+              >
+                Browse games
+              </button>
+              <Link to="/queries" className="ot-btn-ghost">
+                Get help
+              </Link>
+            </div>
           </div>
-          <div className="balance-display">
-            <span className="currency-symbol">USDT</span>
-            <span className="balance-amount">{walletBalance}</span>
-          </div>
-          <div className="sparkline-container">
-            <svg className="sparkline" viewBox="0 0 100 35" preserveAspectRatio="none">
-              <defs>
-                <linearGradient id="sparkGradient" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#144333" />
-                  <stop offset="100%" stopColor="#FF2387" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M0,28 Q15,10 30,22 T60,8 T85,18 T100,4"
-                fill="none"
-                stroke="url(#sparkGradient)"
-                strokeWidth="2.5"
-              />
-            </svg>
-            <div className="spark-labels">
-              <span>Daily Volume</span>
-              <span className="spark-change">+18.5% ↗</span>
+
+          <div className="ot-hero-wallet-card">
+            <div className="ot-wallet-card-top">
+              <div>
+                <span className="ot-wallet-label">WALLET BALANCE</span>
+                <div className="ot-wallet-value">
+                  {user ? `${walletBalance} USDT` : 'Sign in to pay faster'}
+                </div>
+              </div>
+              {user ? (
+                <Link to="/wallet" className="ot-btn-chrome sm">
+                  + Add Balance
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  className="ot-btn-chrome sm"
+                  onClick={() => openAuthModal('login')}
+                >
+                  Sign In
+                </button>
+              )}
+            </div>
+
+            <div className="ot-wallet-actions-grid">
+              <Link to="/orders" className="ot-wallet-action-tile">
+                <span>📦</span>
+                <small>Orders</small>
+              </Link>
+              <Link to="/dashboard" className="ot-wallet-action-tile">
+                <span>📊</span>
+                <small>Dashboard</small>
+              </Link>
+              <Link to="/wallet" className="ot-wallet-action-tile">
+                <span>💳</span>
+                <small>Wallet</small>
+              </Link>
+              <Link to="/track-order" className="ot-wallet-action-tile">
+                <span>🔍</span>
+                <small>Track</small>
+              </Link>
             </div>
           </div>
         </div>
+      </section>
 
-        <div className="neu-card promo-feature-widget">
-          <div className="feature-icon-badge">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-              <line x1="19" y1="8" x2="19" y2="14" />
-              <line x1="22" y1="11" x2="16" y2="11" />
-            </svg>
-          </div>
-          <h4>TOP-UP WITH ID</h4>
-          <p className="tagline">Fast • Safe • Trusted</p>
-          <p className="sub-desc">No password needed. Enter your Player ID for instant in-game USDT credit.</p>
-          <button
-            type="button"
-            className="neu-btn primary-btn full-width"
-            onClick={() => document.getElementById('gamesSection')?.scrollIntoView({ behavior: 'smooth' })}
-          >
-            Direct Top-Up
-          </button>
-        </div>
-
-        <div className="neu-card secure-widget">
-          <div className="shield-icon">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              <path d="M9 12l2 2 4-4" />
-            </svg>
-          </div>
-          <h4>SECURE WALLET</h4>
-          <span className="highlight-pink">ADMIN MANAGED</span>
-          <p>Fast wallet balance checkout. Contact our Admin anytime to top up your account balance.</p>
-        </div>
-      </aside>
-
-      {/* Center Stage */}
-      <div className="center-stage">
-        <section className="hero-carousel-container">
-          <div className="neu-card hero-carousel neu-convex">
-            <div
-              className="hero-slides"
-              onTouchStart={(e) => {
-                swipeStartX.current = e.touches[0].clientX;
-              }}
-              onTouchEnd={(e) => {
-                if (swipeStartX.current === null) return;
-                const diff = e.changedTouches[0].clientX - swipeStartX.current;
-                swipeStartX.current = null;
-                if (Math.abs(diff) > 40) {
-                  setSlideIdx((prev) =>
-                    diff < 0 ? (prev + 1) % HERO_SLIDES.length : (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length
-                  );
-                }
-              }}
-            >
-              {HERO_SLIDES.map((slide, idx) => (
-                <div
-                  key={slide.badge}
-                  className={`hero-slide ${idx === slideIdx ? 'active' : ''}`}
+      <div className="ot-main-container">
+        {/* Quick Access Chips Row ("Top up again") */}
+        {quickGames.length > 0 && (
+          <section className="ot-section">
+            <div className="ot-section-head">
+              <h2>Top up again</h2>
+              <button
+                type="button"
+                className="ot-text-link"
+                onClick={() => document.getElementById('gamesSection')?.scrollIntoView({ behavior: 'smooth' })}
+              >
+                View all games ›
+              </button>
+            </div>
+            <div className="ot-quick-grid">
+              {quickGames.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className="ot-quick-chip"
+                  onClick={() => openGame(g.id)}
                 >
-                  <div className="hero-slide-bg" style={{ backgroundImage: slide.bg }} aria-hidden="true" />
-                  <div className="hero-content">
-                    <span className="hero-badge">{slide.badge}</span>
-                    <h2>
-                      {slide.titlePrefix}
-                      <span className="pink-text">{slide.titlePink}</span>
-                    </h2>
-                    <p>{slide.desc}</p>
-                    <div className="hero-features-chips">
-                      {slide.chips.map((c) => (
-                        <span key={c}>{c}</span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
+                  <img
+                    src={g.image || FALLBACK_IMG}
+                    alt={g.name}
+                    loading="lazy"
+                    onError={(e) => {
+                      e.currentTarget.src = FALLBACK_IMG;
+                    }}
+                  />
+                  <span>{g.name}</span>
+                  <span className="ot-quick-arrow">›</span>
+                </button>
               ))}
             </div>
+          </section>
+        )}
 
-            {HERO_SPARKLES.map((sp, i) => (
-              <span
-                key={i}
-                className="soft-sparkle-dot"
-                aria-hidden="true"
-                style={{
-                  width: `${sp.size}px`,
-                  height: `${sp.size}px`,
-                  left: sp.left,
-                  bottom: sp.bottom,
-                  '--dur': sp.dur,
-                  '--delay': sp.delay,
-                }}
-              />
-            ))}
-
-            <div className="carousel-nav">
-              <div className="carousel-dots">
-                {HERO_SLIDES.map((s, idx) => (
-                  <button
-                    key={s.badge}
-                    type="button"
-                    aria-label={`Slide ${idx + 1}`}
-                    className={`dot ${idx === slideIdx ? 'active' : ''}`}
-                    onClick={() => setSlideIdx(idx)}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <div className="platform-marquee-wrap">
-          <div className="marquee-track">
-            <div className="marquee-text">
-              <span>1TopupZone • Official Automated Gaming Top-Up Platform</span>
-              <span className="marquee-sep">•</span>
-              <span>💳 Instant Wallet Balance Checkout • Fast USDT Top-Ups</span>
-              <span className="marquee-sep">•</span>
-              <span>🚀 100% Automated In-Game ID Delivery Under 30 Seconds</span>
-              <span className="marquee-sep">•</span>
-              <span>🛡️ Official Publisher API Partner • Zero Ban Risk Guaranteed</span>
-              <span className="marquee-sep">•</span>
-              <span>🎧 24/7 Dedicated Live Support &amp; Instant Auto-Dispatched Credits</span>
-              <span className="marquee-sep">•</span>
-              <span>1TopupZone • Official Automated Gaming Top-Up Platform</span>
-              <span className="marquee-sep">•</span>
-              <span>💳 Instant Wallet Balance Checkout • Fast USDT Top-Ups</span>
-            </div>
-          </div>
-        </div>
-
+        {/* Catalog Section */}
         <section className="games-section" id="gamesSection">
+          <div className="ot-section-head">
+            <h2>Choose your game</h2>
+            <span className="catalog-section-count">{filteredGames.length} games</span>
+          </div>
+
           <div className="games-search-header" ref={searchHeaderRef}>
             <div className="games-search-input-wrap">
               <svg
@@ -499,10 +408,10 @@ export default function HomePage() {
                     </div>
                     <span className="catalog-section-count">{sec.items.length} products</span>
                   </div>
-                  <div className="game-grid">
+                  <div className="game-grid ot-game-grid">
                     {sec.items.map((game) => (
-                      <div key={game.id} className="game-card" onClick={() => openGame(game.id)}>
-                        <div className="card-media">
+                      <div key={game.id} className="game-card ot-game-card" onClick={() => openGame(game.id)}>
+                        <div className="card-media ot-card-media">
                           <img
                             src={game.image || FALLBACK_IMG}
                             alt={game.name}
@@ -512,16 +421,9 @@ export default function HomePage() {
                             }}
                           />
                           {game.isTrending && <span className="card-trending-tag">Trending</span>}
-                          <span className="card-instant-tag">Instant ID</span>
                         </div>
-                        <div className="card-body">
-                          <span className="card-publisher">{game.publisher}</span>
-                          <h4 className="card-title">{game.name}</h4>
-                          <div className="card-footer">
-                            <button type="button" className="buy-pill-btn">
-                              Top-Up
-                            </button>
-                          </div>
+                        <div className="card-body ot-card-body">
+                          <h4 className="card-title ot-card-title">{game.name}</h4>
                         </div>
                       </div>
                     ))}
@@ -530,6 +432,57 @@ export default function HomePage() {
               ))}
             </div>
           )}
+        </section>
+
+        {/* Bottom 2-Column Dark Obsidian Info Row (3 Steps + Support) */}
+        <section className="ot-info-row">
+          <div className="ot-dark-card">
+            <div className="ot-dark-card-head">
+              <h2>Top up in 3 steps</h2>
+              <span>Fast, direct in-game delivery</span>
+            </div>
+            <div className="ot-steps-list">
+              <div className="ot-step-item">
+                <span className="ot-step-num">1</span>
+                <div>
+                  <strong>Pick a game</strong>
+                  <p>Choose your title and pack amount from our catalog.</p>
+                </div>
+              </div>
+              <div className="ot-step-item">
+                <span className="ot-step-num">2</span>
+                <div>
+                  <strong>Enter player ID</strong>
+                  <p>Verify your in-game nickname right in checkout.</p>
+                </div>
+              </div>
+              <div className="ot-step-item">
+                <span className="ot-step-num">3</span>
+                <div>
+                  <strong>Pay &amp; receive</strong>
+                  <p>Pay from your USDT wallet for instant delivery.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="ot-dark-card ot-help-card">
+            <div className="ot-dark-card-head">
+              <h2>Need help with an order?</h2>
+              <span>Track live fulfillment or contact 24/7 support</span>
+            </div>
+            <p className="ot-help-desc">
+              Every order includes live delivery tracking and automatic wallet refund protection if an upstream dispatch fails.
+            </p>
+            <div className="ot-help-actions">
+              <Link to="/queries" className="ot-btn-chrome sm">
+                Open Support Ticket
+              </Link>
+              <Link to="/track-order" className="ot-btn-ghost sm">
+                Track Order
+              </Link>
+            </div>
+          </div>
         </section>
       </div>
     </div>

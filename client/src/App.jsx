@@ -12,6 +12,7 @@ import AuthPage from './pages/AuthPage';
 import AdminPage from './pages/AdminPage';
 import ErrorPage from './pages/ErrorPage';
 import { AboutPage, PrivacyPolicyPage, RefundPolicyPage, TermsPage } from './pages/LegalPages';
+import './styles/onetopup-theme.css';
 
 export default function App() {
   return (
