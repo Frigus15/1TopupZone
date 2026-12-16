@@ -13,6 +13,16 @@ const INTERVAL_OPTIONS = [
   { value: 1440, label: 'Every 24 Hours' },
 ];
 
+function calcNextTenthUsdt(raw, pct = 0) {
+  const r = Number(raw);
+  const p = Number(pct);
+  if (!Number.isFinite(r) || r <= 0) return 0.1;
+  const m = Number.isFinite(p) ? p : 0;
+  const exact = Number((r * (1 + m / 100)).toFixed(6));
+  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
+  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
+}
+
 export default function AdminPriceSyncTab({
   onUnauthorized,
   initialScope = 'all',
@@ -28,6 +38,9 @@ export default function AdminPriceSyncTab({
   const [savedResellerMargin, setSavedResellerMargin] = useState(1.5);
   const [smileCoinRateInput, setSmileCoinRateInput] = useState('0');
   const [savedSmileCoinRate, setSavedSmileCoinRate] = useState(0);
+  const [calcUsdtPaid, setCalcUsdtPaid] = useState('');
+  const [calcCoinsGot, setCalcCoinsGot] = useState('');
+  const [calcTestSc, setCalcTestSc] = useState('45.2');
 
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [intervalMinutes, setIntervalMinutes] = useState(60);
@@ -46,16 +59,16 @@ export default function AdminPriceSyncTab({
 
   const loadPreview = useCallback(
     async ({ live = false, customMargin = null, customResellerMargin = null, customSmileRate = null, customScope = null } = {}) => {
-      const m = customMargin !== null ? Number(customMargin) : parseFloat(profitInput);
+      const parsedM = customMargin !== null ? Number(customMargin) : parseFloat(profitInput);
+      const m = Number.isFinite(parsedM) && parsedM >= 0 ? parsedM : savedMargin;
       const rm = customResellerMargin !== null ? Number(customResellerMargin) : parseFloat(resellerProfitInput);
       const sr = customSmileRate !== null ? customSmileRate : smileCoinRateInput;
       const sc = customScope !== null ? customScope : scope;
-      if (isNaN(m) || m < 0) return;
 
-      if (live) setLoadingPreview(true);
+      setLoadingPreview(true);
       try {
         const res = await adminRequest(
-          `/api/admin/price-sync/preview?profitPercent=${m}&resellerProfitPercent=${isNaN(rm) ? m : rm}&smileCoinRate=${encodeURIComponent(sr || '')}&gameId=${encodeURIComponent(sc)}&live=${live ? '1' : '0'}`,
+          `/api/admin/price-sync/preview?profitPercent=${m}&resellerProfitPercent=${Number.isFinite(rm) && rm >= 0 ? rm : m}&smileCoinRate=${encodeURIComponent(sr || '')}&gameId=${encodeURIComponent(sc)}&live=${live ? '1' : '0'}`,
           {},
           { timeoutMs: live ? 95000 : 25000, onUnauthorized }
         );
@@ -63,17 +76,17 @@ export default function AdminPriceSyncTab({
           setPreviewItems(res.preview);
           setPreviewMetaNote(
             live
-              ? `${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Customer +${m}% / Reseller +${isNaN(rm) ? m : rm}%`
-              : 'Previewing Customer vs Reseller prices from stored Raw / Smile Coin formula'
+              ? `${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Customer +${m}% / Reseller +${Number.isFinite(rm) && rm >= 0 ? rm : m}%`
+              : `Previewing ${res.preview.length} item(s) at Customer +${m}% / Reseller +${Number.isFinite(rm) && rm >= 0 ? rm : m}%${Number(sr) > 0 ? ` • 1 SC = ${sr} USDT` : ''}`
           );
         }
       } catch (err) {
         if (err.message !== 'Unauthorized') showToast('Error loading preview rates', 'error');
       } finally {
-        if (live) setLoadingPreview(false);
+        setLoadingPreview(false);
       }
     },
-    [profitInput, resellerProfitInput, smileCoinRateInput, scope, onUnauthorized, showToast]
+    [profitInput, resellerProfitInput, smileCoinRateInput, scope, savedMargin, onUnauthorized, showToast]
   );
 
   const loadInitial = useCallback(async () => {
@@ -231,6 +244,8 @@ export default function AdminPriceSyncTab({
     if (isNaN(rateNum) || rateNum <= 0) {
       return showToast('Enter a valid Smile Coin rate (USDT per 1 Smile Coin)', 'error');
     }
+    const custMargin = parseFloat(profitInput);
+    const resMargin = parseFloat(resellerProfitInput);
     setSyncingAction('smilerate');
     try {
       const res = await adminRequest(
@@ -239,8 +254,8 @@ export default function AdminPriceSyncTab({
           method: 'POST',
           body: {
             smileCoinRate: rateNum,
-            profitPercent: parseFloat(profitInput) || 1.5,
-            resellerProfitPercent: parseFloat(resellerProfitInput) || 1.5,
+            profitPercent: Number.isFinite(custMargin) && custMargin >= 0 ? custMargin : 1.5,
+            resellerProfitPercent: Number.isFinite(resMargin) && resMargin >= 0 ? resMargin : (Number.isFinite(custMargin) && custMargin >= 0 ? custMargin : 1.5),
             applyNow: true,
           },
         },
@@ -248,8 +263,12 @@ export default function AdminPriceSyncTab({
       );
       if (res.success) {
         setSavedSmileCoinRate(Number(res.smileCoinRate));
+        setSmileCoinRateInput(String(res.smileCoinRate));
         showToast(res.message || 'Smile Coin rate applied!', 'pink');
-        await loadPreview({ live: false, customSmileRate: res.smileCoinRate });
+        const currentGame = games.find((g) => g.id === scope);
+        const smileScope = currentGame && String(currentGame.apiProvider || '').toLowerCase() === 'smileone' ? scope : 'smileone';
+        setScope(smileScope);
+        await loadPreview({ live: false, customSmileRate: res.smileCoinRate, customScope: smileScope });
         onProductsUpdated?.();
       } else {
         showToast(res.error || 'Failed to save Smile Coin rate', 'error');
@@ -399,24 +418,116 @@ export default function AdminPriceSyncTab({
       <div className="admin-card">
         <div className="admin-card-head">
           <div>
-            <h3>🪙 Smile.One Coin Exchange Rate</h3>
+            <h3>🪙 Smile.One Coin Exchange Rate &amp; Calculator</h3>
             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               Saved Rate: <strong style={{ color: 'var(--forest-green)' }}>1 Smile Coin = {savedSmileCoinRate > 0 ? savedSmileCoinRate : 'Not Set'} USDT</strong>{' '}
-              • Formula: (Smile Coin Rate × Product Rate) + Profit %
+              • Formula: (Smile Coin Rate × Product Rate) + Profit % (rounded up to 0.1)
             </span>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <div style={{ minWidth: 220, flex: 1 }}>
-            <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>
-              Add Rate for 1 Smile Coin (USDT)
+
+        {/* Quick USDT / Smile Coins Converter */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+            gap: '0.75rem',
+            padding: '0.85rem',
+            borderRadius: 12,
+            background: 'rgba(20, 66, 52, 0.04)',
+            border: '1px solid rgba(20, 66, 52, 0.1)',
+            marginBottom: '0.9rem',
+            alignItems: 'end',
+          }}
+        >
+          <div>
+            <label style={{ fontSize: '0.74rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>
+              USDT Paid (optional)
             </label>
             <input
               type="number"
               step="any"
               min="0"
               className="subpage-input"
-              placeholder="e.g. 0.0185"
+              placeholder="e.g. 100"
+              value={calcUsdtPaid}
+              onChange={(e) => {
+                const usdtVal = e.target.value;
+                setCalcUsdtPaid(usdtVal);
+                const u = parseFloat(usdtVal);
+                const c = parseFloat(calcCoinsGot);
+                if (u > 0 && c > 0) setSmileCoinRateInput(String(Number((u / c).toFixed(6))));
+              }}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: '0.74rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>
+              Smile Coins Received (optional)
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              className="subpage-input"
+              placeholder="e.g. 5917"
+              value={calcCoinsGot}
+              onChange={(e) => {
+                const coinsVal = e.target.value;
+                setCalcCoinsGot(coinsVal);
+                const u = parseFloat(calcUsdtPaid);
+                const c = parseFloat(coinsVal);
+                if (u > 0 && c > 0) setSmileCoinRateInput(String(Number((u / c).toFixed(6))));
+              }}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: '0.74rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>
+              Test Product Rate (SC)
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              className="subpage-input"
+              placeholder="e.g. 45.2"
+              value={calcTestSc}
+              onChange={(e) => setCalcTestSc(e.target.value)}
+            />
+          </div>
+          {(() => {
+            const scRate = parseFloat(smileCoinRateInput) || 0;
+            const testSc = parseFloat(calcTestSc) || 0;
+            const baseUsdt = scRate > 0 && testSc > 0 ? scRate * testSc : 0;
+            const cPct = Number.isFinite(parseFloat(profitInput)) ? parseFloat(profitInput) : 1.5;
+            const rPct = Number.isFinite(parseFloat(resellerProfitInput)) ? parseFloat(resellerProfitInput) : cPct;
+            const custFinal = baseUsdt > 0 ? calcNextTenthUsdt(baseUsdt, cPct) : 0;
+            const resFinal = baseUsdt > 0 ? calcNextTenthUsdt(baseUsdt, rPct) : 0;
+            return (
+              <div style={{ fontSize: '0.78rem', lineHeight: 1.45 }}>
+                <div style={{ color: 'var(--text-muted)' }}>Live Test Output:</div>
+                {baseUsdt > 0 ? (
+                  <div>
+                    Base: <strong>{baseUsdt.toFixed(4)}</strong> • Cust: <strong style={{ color: '#059669' }}>{custFinal.toFixed(2)}</strong> • Res: <strong style={{ color: '#0F766E' }}>{resFinal.toFixed(2)}</strong> USDT
+                  </div>
+                ) : (
+                  <div style={{ color: 'var(--text-muted)' }}>Enter rate &amp; SC to preview</div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.85rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div style={{ minWidth: 220, flex: 1 }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, display: 'block', marginBottom: 4 }}>
+              Rate for 1 Smile Coin (USDT)
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              className="subpage-input"
+              placeholder="e.g. 0.0169"
               value={smileCoinRateInput}
               onChange={(e) => setSmileCoinRateInput(e.target.value)}
             />
@@ -424,9 +535,19 @@ export default function AdminPriceSyncTab({
           <button
             type="button"
             className="neu-btn"
-            onClick={() => loadPreview({ live: false, customSmileRate: smileCoinRateInput })}
+            disabled={loadingPreview}
+            onClick={() => {
+              const rateNum = parseFloat(smileCoinRateInput);
+              if (isNaN(rateNum) || rateNum <= 0) {
+                return showToast('Enter a valid positive Smile Coin rate first', 'error');
+              }
+              const currentGame = games.find((g) => g.id === scope);
+              const smileScope = currentGame && String(currentGame.apiProvider || '').toLowerCase() === 'smileone' ? scope : 'smileone';
+              setScope(smileScope);
+              loadPreview({ live: false, customSmileRate: rateNum, customScope: smileScope });
+            }}
           >
-            Preview Formula
+            {loadingPreview ? '⏳ Previewing...' : 'Preview Smile.One Formula'}
           </button>
           <button
             type="button"
@@ -464,6 +585,7 @@ export default function AdminPriceSyncTab({
               }}
             >
               <option value="all">🌐 All Products (Entire Storefront)</option>
+              <option value="smileone">🪙 All Smile.One Products Only</option>
               {games.map((g) => (
                 <option key={g.id} value={g.id}>🎮 {g.name}</option>
               ))}

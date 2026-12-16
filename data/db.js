@@ -1555,7 +1555,12 @@ class DatabaseManager {
       ? Number(smileCoinRate)
       : Number(await this.getSetting('smileCoinRate', 0));
     const isAll = !gameId || gameId === 'all';
-    const targetGames = isAll ? await this.getGames(true) : [await this.getGame(gameId)];
+    const isSmileScope = String(gameId || '').trim().toLowerCase() === 'smileone';
+    const targetGames = isAll
+      ? await this.getGames(true)
+      : isSmileScope
+      ? (await this.getGames(true)).filter(g => String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone')
+      : [await this.getGame(gameId)];
 
     const now = new Date();
     let totalUpdated = 0;
@@ -3262,8 +3267,19 @@ function normalizeRawRate(val, fallback = 0.99) {
   if (Number.isFinite(num) && num > 0) {
     return Math.max(0.0001, Number(num.toFixed(4)));
   }
+  if (fallback === 0) return 0;
   const fb = Number(fallback);
   return (Number.isFinite(fb) && fb > 0) ? Math.max(0.0001, Number(fb.toFixed(4))) : 0.99;
+}
+
+/**
+ * Normalizes unit Smile Coin rate (USDT per 1 SC) to 6 decimal places without
+ * coercing 0 into a positive default fallback.
+ */
+function normalizeSmileRate(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.max(0.000001, Number(num.toFixed(6)));
 }
 
 function computeRetailFromRaw(rawPrice, profitPercent = 0) {
@@ -3343,6 +3359,7 @@ function findWholesaleMatch(p, wholesalePricelist) {
 const db = new DatabaseManager();
 db.findWholesaleMatch = findWholesaleMatch;
 db.normalizeRawRate = normalizeRawRate;
+db.normalizeSmileRate = normalizeSmileRate;
 db.computeRetailFromRaw = computeRetailFromRaw;
 db.resolvePackageRawPrice = resolvePackageRawPrice;
 db.hashSecret = hashSecret;

@@ -2471,6 +2471,8 @@ async function runLiveTopixRateSync({
   const scopeGameId = gameId && gameId !== 'all' ? String(gameId).trim().toLowerCase() : 'all';
   const targetGames = scopeGameId === 'all'
     ? await db.getGames(true)
+    : scopeGameId === 'smileone'
+    ? (await db.getGames(true)).filter(g => String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone')
     : [await db.getGame(scopeGameId)].filter(Boolean);
 
   const fetchResult = (live && TOPIX_CONFIG.apiKey)
@@ -2738,7 +2740,7 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
     if (req.body.smileCoinRate !== undefined && req.body.smileCoinRate !== null && req.body.smileCoinRate !== '') {
       const parsedCoin = parseFloat(req.body.smileCoinRate);
       if (!isNaN(parsedCoin) && parsedCoin >= 0) {
-        await db.setSetting('smileCoinRate', db.normalizeRawRate(parsedCoin, 0));
+        await db.setSetting('smileCoinRate', db.normalizeSmileRate(parsedCoin));
       }
     }
 
@@ -2821,7 +2823,7 @@ app.post('/api/admin/price-sync/save-margin', requireAdminAuth, async (req, res)
       if (isNaN(parsedCoin) || parsedCoin < 0) {
         return res.status(400).json({ success: false, error: 'Please enter a valid Smile Coin rate (0 or higher).' });
       }
-      smileRate = db.normalizeRawRate(parsedCoin, 0);
+      smileRate = db.normalizeSmileRate(parsedCoin);
       await db.setSetting('smileCoinRate', smileRate);
     }
 
@@ -2844,13 +2846,13 @@ app.post('/api/admin/price-sync/smile-rate', requireAdminAuth, async (req, res) 
     if (isNaN(rateNum) || rateNum <= 0) {
       return res.status(400).json({ success: false, error: 'Please enter a valid positive Smile Coin rate (in USDT per 1 Smile Coin).' });
     }
-    const normalizedRate = db.normalizeRawRate(rateNum, 0.01);
+    const normalizedRate = db.normalizeSmileRate(rateNum);
     await db.setSetting('smileCoinRate', normalizedRate);
 
-    const custMargin = req.body.profitPercent !== undefined && req.body.profitPercent !== null
+    const custMargin = req.body.profitPercent !== undefined && req.body.profitPercent !== null && req.body.profitPercent !== ''
       ? parseFloat(req.body.profitPercent)
       : Number(await db.getSetting('defaultProfitPercent', 1.5));
-    const resMargin = req.body.resellerProfitPercent !== undefined && req.body.resellerProfitPercent !== null
+    const resMargin = req.body.resellerProfitPercent !== undefined && req.body.resellerProfitPercent !== null && req.body.resellerProfitPercent !== ''
       ? parseFloat(req.body.resellerProfitPercent)
       : Number(await db.getSetting('resellerProfitPercent', custMargin));
 

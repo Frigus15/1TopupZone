@@ -142,13 +142,14 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
       const safeRPct = Number.isFinite(rPct) ? rPct : safeCPct;
 
       if (isSmile) {
-        const prodRate = Number(row.coinRate !== '' && row.coinRate !== null && row.coinRate !== undefined ? row.coinRate : row.rawPrice) || 0;
-        const baseUsdt = scRate > 0 && prodRate > 0
+        const prodRate = row.coinRate !== '' && row.coinRate !== null && row.coinRate !== undefined
+          ? Number(row.coinRate)
+          : NaN;
+        const baseUsdt = scRate > 0 && Number.isFinite(prodRate) && prodRate > 0
           ? Number((scRate * prodRate).toFixed(4))
           : (Number(row.rawPrice) > 0 ? Number(row.rawPrice) : 0.99);
         return {
           ...row,
-          coinRate: prodRate > 0 ? prodRate : row.coinRate,
           rawPrice: baseUsdt,
           price: calcUsdt(baseUsdt, safeCPct),
           resellerPrice: calcUsdt(baseUsdt, safeRPct),
@@ -260,7 +261,7 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
                 name: p.name,
                 denom: p.denom || p.amount,
                 amount: p.amount,
-                coinRate: p.coinRate ?? (found.apiProvider === 'smileone' ? raw : ''),
+                coinRate: p.coinRate ?? '',
                 rawPrice: raw,
                 price: p.price,
                 resellerPrice: p.resellerPrice ?? p.price,
@@ -314,6 +315,8 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
     if (isNaN(num) || num <= 0) {
       return showToast('Enter a valid Smile Coin Rate (USDT per 1 Smile Coin)', 'error');
     }
+    const parsedCust = parseFloat(customerProfitPct);
+    const parsedRes = parseFloat(resellerProfitPct);
     setSavingCoinRate(true);
     try {
       const res = await adminRequest(
@@ -322,16 +325,18 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
           method: 'POST',
           body: {
             smileCoinRate: num,
-            profitPercent: parseFloat(customerProfitPct) || 1.5,
-            resellerProfitPercent: parseFloat(resellerProfitPct) || 1.5,
+            profitPercent: Number.isFinite(parsedCust) ? parsedCust : 1.5,
+            resellerProfitPercent: Number.isFinite(parsedRes) ? parsedRes : (Number.isFinite(parsedCust) ? parsedCust : 1.5),
             applyNow: true,
           },
         },
         { onUnauthorized }
       );
       if (res?.success) {
-        recalculateAllRows(prodForm.apiProvider, num, customerProfitPct, resellerProfitPct);
-        showToast(res.message || `Saved 1 Smile Coin = ${num} USDT!`, 'pink');
+        const appliedRate = Number(res.smileCoinRate || num);
+        setSmileCoinRate(String(appliedRate));
+        recalculateAllRows(prodForm.apiProvider, appliedRate, customerProfitPct, resellerProfitPct);
+        showToast(res.message || `Saved 1 Smile Coin = ${appliedRate} USDT!`, 'pink');
       } else {
         showToast(res?.error || 'Failed to save Smile Coin rate', 'error');
       }
@@ -525,19 +530,6 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
         if (i !== idx) return row;
         const next = { ...row, [field]: val };
         const isSmile = prodForm.apiProvider === 'smileone';
-  const chartItems = pkgRows.map((row, idx) => {
-    const rateVal = isSmile
-      ? Number(row.coinRate !== '' && row.coinRate !== null && row.coinRate !== undefined ? row.coinRate : row.rawPrice) || 0
-      : Number(row.rawPrice) || 0;
-    return {
-      key: `${row.id || row.denom || idx}-${idx}`,
-      productId: String(row.denom || row.id || `#${idx + 1}`).trim(),
-      productName: String(row.name || '').trim() || `Pack #${idx + 1}`,
-      rate: rateVal,
-      usdtCost: Number(row.rawPrice) || 0,
-    };
-  });
-  const maxChartRate = Math.max(0.0001, ...chartItems.map((c) => c.rate));
         const scRate = Number(smileCoinRate) || 0;
         const cPct = Number(customerProfitPct);
         const rPct = Number(resellerProfitPct);
@@ -546,8 +538,8 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
 
         if (field === 'coinRate' && isSmile) {
           const prodCoin = Number(val);
-          if (Number.isFinite(prodCoin) && prodCoin > 0) {
-            const baseUsdt = scRate > 0 ? Number((scRate * prodCoin).toFixed(4)) : prodCoin;
+          if (Number.isFinite(prodCoin) && prodCoin > 0 && scRate > 0) {
+            const baseUsdt = Number((scRate * prodCoin).toFixed(4));
             next.rawPrice = baseUsdt;
             next.price = calcUsdt(baseUsdt, safeCPct);
             next.resellerPrice = calcUsdt(baseUsdt, safeRPct);
