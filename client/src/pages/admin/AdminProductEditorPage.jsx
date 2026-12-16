@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
 import { CardListSkeleton } from '../../components/Skeleton';
+import { calcFloorCentUsdt as calcUsdt } from '../../utils/pricing';
 
 const DEFAULT_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80';
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80';
@@ -19,16 +20,6 @@ function inferSmileOneSlug(codeOrId = '', title = '') {
   if (/valorant/i.test(raw)) return 'valorant';
   if (/magic.?chess/i.test(raw)) return 'magicchessgogo';
   return String(codeOrId || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function calcUsdt(baseUsdt, pct) {
-  const b = Number(baseUsdt);
-  const p = Number(pct);
-  if (!Number.isFinite(b) || b <= 0) return 1.0;
-  const m = Number.isFinite(p) ? p : 0;
-  const exact = Number((b * (1 + m / 100)).toFixed(6));
-  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
-  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
 }
 
 /**

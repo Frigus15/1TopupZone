@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { calcFloorCentUsdt } from '../../utils/pricing';
 
 const PRESET_MARGINS = [1.5, 3, 5, 10, 15, 20];
 const INTERVAL_OPTIONS = [
@@ -12,16 +13,6 @@ const INTERVAL_OPTIONS = [
   { value: 360, label: 'Every 6 Hours' },
   { value: 1440, label: 'Every 24 Hours' },
 ];
-
-function calcNextTenthUsdt(raw, pct = 0) {
-  const r = Number(raw);
-  const p = Number(pct);
-  if (!Number.isFinite(r) || r <= 0) return 0.1;
-  const m = Number.isFinite(p) ? p : 0;
-  const exact = Number((r * (1 + m / 100)).toFixed(6));
-  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
-  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
-}
 
 export default function AdminPriceSyncTab({
   onUnauthorized,
@@ -421,7 +412,7 @@ export default function AdminPriceSyncTab({
             <h3>🪙 Smile.One Coin Exchange Rate &amp; Calculator</h3>
             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               Saved Rate: <strong style={{ color: 'var(--forest-green)' }}>1 Smile Coin = {savedSmileCoinRate > 0 ? savedSmileCoinRate : 'Not Set'} USDT</strong>{' '}
-              • Formula: (Smile Coin Rate × Product Rate) + Profit % (rounded up to 0.1)
+              • Formula: (Smile Coin Rate × Product Rate) + Profit % (rounded down to 0.01)
             </span>
           </div>
         </div>
@@ -500,8 +491,8 @@ export default function AdminPriceSyncTab({
             const baseUsdt = scRate > 0 && testSc > 0 ? scRate * testSc : 0;
             const cPct = Number.isFinite(parseFloat(profitInput)) ? parseFloat(profitInput) : 1.5;
             const rPct = Number.isFinite(parseFloat(resellerProfitInput)) ? parseFloat(resellerProfitInput) : cPct;
-            const custFinal = baseUsdt > 0 ? calcNextTenthUsdt(baseUsdt, cPct) : 0;
-            const resFinal = baseUsdt > 0 ? calcNextTenthUsdt(baseUsdt, rPct) : 0;
+            const custFinal = baseUsdt > 0 ? calcFloorCentUsdt(baseUsdt, cPct) : 0;
+            const resFinal = baseUsdt > 0 ? calcFloorCentUsdt(baseUsdt, rPct) : 0;
             return (
               <div style={{ fontSize: '0.78rem', lineHeight: 1.45 }}>
                 <div style={{ color: 'var(--text-muted)' }}>Live Test Output:</div>

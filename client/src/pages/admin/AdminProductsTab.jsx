@@ -3,18 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
 import { AdminCardsSkeleton } from '../../components/Skeleton';
+import { calcFloorCentUsdt } from '../../utils/pricing';
 
 const FALLBACK_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=200';
-
-function calcNextTenthUsdt(raw, pct = 0) {
-  const r = Number(raw);
-  const p = Number(pct);
-  if (!Number.isFinite(r) || r <= 0) return 0.1;
-  const m = Number.isFinite(p) ? p : 0;
-  const exact = Number((r * (1 + m / 100)).toFixed(6));
-  const tenths = Math.ceil(Number((exact * 10).toFixed(6)));
-  return Math.max(0.1, Number((tenths / 10).toFixed(2)));
-}
 
 function sortAlpha(list) {
   return [...(list || [])].sort((a, b) => {
@@ -481,7 +472,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
             keys.length > 0
               ? keys.map((k) => {
                   const raw = Number(denoms[k]) || 1;
-                  const retail = calcNextTenthUsdt(raw, margin);
+                  const retail = calcFloorCentUsdt(raw, margin);
                   const numMatch = String(k).match(/(\d+)/);
                   return {
                     name: /[a-zA-Z]/.test(k) ? k : `${k} ${curr.name} ${curr.icon}`,
@@ -870,7 +861,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                       ...editPkgForm,
                       rawPrice: e.target.value,
                       ...(Number.isFinite(r) && r > 0 && Number.isFinite(pct)
-                        ? { price: String(calcNextTenthUsdt(r, pct)) }
+                        ? { price: String(calcFloorCentUsdt(r, pct)) }
                         : {}),
                     });
                   }}
@@ -888,7 +879,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                       ...editPkgForm,
                       profitPercent: e.target.value,
                       ...(Number.isFinite(r) && r > 0 && Number.isFinite(pct)
-                        ? { price: String(calcNextTenthUsdt(r, pct)) }
+                        ? { price: String(calcFloorCentUsdt(r, pct)) }
                         : {}),
                     });
                   }}
