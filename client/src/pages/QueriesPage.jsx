@@ -3,6 +3,7 @@ import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from '../components/AlertBanner';
+import { CardListSkeleton } from '../components/Skeleton';
 import '../styles/subpages.css';
 
 export default function QueriesPage() {
@@ -130,9 +131,7 @@ export default function QueriesPage() {
           <h2>My Open &amp; Past Tickets</h2>
           <div className="orders-list-wrap">
             {loading ? (
-              <div style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
-                Loading your tickets...
-              </div>
+              <CardListSkeleton rows={3} />
             ) : loadError ? (
               <AlertBanner
                 variant="error"

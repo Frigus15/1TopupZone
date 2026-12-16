@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { CardListSkeleton } from '../../components/Skeleton';
 
 const LOG_CATEGORIES = ['all', 'Orders', 'Wallets', 'Catalog', 'Prices', 'Settings', 'Topix'];
 
@@ -72,7 +73,7 @@ export default function AdminLogsTab({ onUnauthorized }) {
       </div>
 
       {loading ? (
-        <div style={{ padding: '1.5rem', color: 'var(--text-muted)' }}>Querying database audit trail...</div>
+        <CardListSkeleton rows={5} />
       ) : logs.length === 0 ? (
         <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-muted)' }}>
           No audit events recorded matching current filters.

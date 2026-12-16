@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { AdminCardsSkeleton } from '../../components/Skeleton';
 
 const FALLBACK_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=200';
 
@@ -655,7 +656,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
         </div>
 
         {loading ? (
-          <div style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>Fetching catalog...</div>
+          <AdminCardsSkeleton count={6} />
         ) : filteredProducts.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
             No products found. Click &quot;➕ Add New Product&quot; or &quot;1-Click Import from Topix&quot;.

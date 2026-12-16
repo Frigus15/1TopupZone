@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiRequest } from '../api/client';
 import AlertBanner from '../components/AlertBanner';
+import { CardListSkeleton } from '../components/Skeleton';
 import '../styles/subpages.css';
 
 export default function TrackOrderPage() {
@@ -94,7 +95,7 @@ export default function TrackOrderPage() {
         </form>
 
         <div style={{ marginTop: '1.25rem' }}>
-          {loading && <p style={{ color: 'var(--text-muted)' }}>Querying Order Status...</p>}
+          {loading && <CardListSkeleton rows={2} />}
 
           {errorInfo && (
             <AlertBanner

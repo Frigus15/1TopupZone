@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from '../components/AlertBanner';
 import TierMedal3D from '../components/TierMedal3D';
+import { CardListSkeleton, DashboardSkeleton } from '../components/Skeleton';
 import '../styles/subpages.css';
 import '../styles/dashboard.css';
 
@@ -239,13 +240,7 @@ export default function DashboardPage() {
   }
 
   if (authLoading) {
-    return (
-      <div className="dash-shell">
-        <div className="page-card" style={{ textAlign: 'center', padding: '2.5rem' }}>
-          <p style={{ color: 'var(--text-muted)' }}>Loading your dashboard...</p>
-        </div>
-      </div>
-    );
+    return <DashboardSkeleton />;
   }
 
   if (!user) {
@@ -651,7 +646,7 @@ export default function DashboardPage() {
           </div>
 
           {loadingData ? (
-            <p style={{ color: 'var(--text-muted)' }}>Loading orders...</p>
+            <CardListSkeleton rows={4} />
           ) : filteredRecentOrders.length === 0 ? (
             <p style={{ color: 'var(--text-muted)' }}>No matching orders found.</p>
           ) : (
@@ -699,7 +694,7 @@ export default function DashboardPage() {
           </div>
 
           {loadingData ? (
-            <p style={{ color: 'var(--text-muted)' }}>Loading wallet ledger...</p>
+            <CardListSkeleton rows={4} />
           ) : transactions.length === 0 ? (
             <p style={{ color: 'var(--text-muted)' }}>No wallet transactions recorded yet.</p>
           ) : (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { TableRowsSkeleton } from '../../components/Skeleton';
 
 export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
   const { showToast } = useToast();
@@ -208,7 +209,7 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={6} style={{ textAlign: 'center', padding: '1rem' }}>Loading deposits...</td></tr>
+                <TableRowsSkeleton cols={6} rows={5} />
               ) : visibleDeposits.length === 0 ? (
                 <tr><td colSpan={6} style={{ textAlign: 'center', padding: '1.4rem', color: 'var(--text-muted)' }}>No crypto deposits in this filter.</td></tr>
               ) : (

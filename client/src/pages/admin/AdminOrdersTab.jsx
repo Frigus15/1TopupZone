@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { adminRequest, getAdminToken } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { TableRowsSkeleton } from '../../components/Skeleton';
 
 const ORDER_STATUSES = ['all', 'Completed', 'Processing', 'Pending', 'Failed', 'Refunded'];
 
@@ -305,11 +306,7 @@ export default function AdminOrdersTab({
             </thead>
             <tbody>
               {loading ? (
-                <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
-                    Loading orders...
-                  </td>
-                </tr>
+                <TableRowsSkeleton cols={9} rows={6} />
               ) : orders.length === 0 ? (
                 <tr>
                   <td colSpan={9} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>

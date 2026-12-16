@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from '../components/AlertBanner';
 import ErrorPage from './ErrorPage';
+import { ProductPageSkeleton } from '../components/Skeleton';
 import '../styles/subpages.css';
 
 const FALLBACK_IMG =
@@ -305,13 +306,7 @@ export default function ProductPage() {
   }
 
   if (loading) {
-    return (
-      <div className="subpage-shell">
-        <div className="page-card" style={{ textAlign: 'center', padding: '2.5rem' }}>
-          <p style={{ color: 'var(--text-muted)' }}>Loading game catalog...</p>
-        </div>
-      </div>
-    );
+    return <ProductPageSkeleton packCount={8} />;
   }
 
   if (loadError) {

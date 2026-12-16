@@ -5,6 +5,7 @@ import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from '../components/AlertBanner';
+import { WalletPageSkeleton } from '../components/Skeleton';
 import '../styles/subpages.css';
 
 function formatCountdown(expiresAtIso, nowMs) {
@@ -279,9 +280,7 @@ export default function WalletPage() {
       </div>
 
       {loading ? (
-        <div className="page-card" style={{ textAlign: 'center', padding: '2rem' }}>
-          <p style={{ color: 'var(--text-muted)' }}>Loading wallet...</p>
-        </div>
+        <WalletPageSkeleton />
       ) : loadError ? (
         <AlertBanner
           variant="error"

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import AlertBanner from '../components/AlertBanner';
+import { CardListSkeleton } from '../components/Skeleton';
 import '../styles/subpages.css';
 
 export default function OrdersPage() {
@@ -49,9 +50,7 @@ export default function OrdersPage() {
         <h2>Recent Top-Up History</h2>
 
         {loading ? (
-          <div style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
-            Loading your orders...
-          </div>
+          <CardListSkeleton rows={4} />
         ) : unauth ? (
           <div style={{ textAlign: 'center', padding: '2rem' }}>
             <p style={{ color: 'var(--text-muted)', marginBottom: '0.85rem' }}>

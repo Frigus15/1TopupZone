@@ -4,6 +4,7 @@ import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import AlertBanner from '../components/AlertBanner';
+import { HomeCatalogSkeleton, QuickChipsSkeleton } from '../components/Skeleton';
 import '../styles/home.css';
 
 const FALLBACK_IMG =
@@ -222,7 +223,9 @@ export default function HomePage() {
 
       <div className="ot-main-container">
         {/* Quick Access Chips Row ("Top up again") */}
-        {quickGames.length > 0 && (
+        {loadingGames && quickGames.length === 0 ? (
+          <QuickChipsSkeleton count={4} />
+        ) : quickGames.length > 0 && (
           <section className="ot-section">
             <div className="ot-section-head">
               <h2>Top up again</h2>
@@ -385,9 +388,7 @@ export default function HomePage() {
               onAction={loadGames}
             />
           ) : loadingGames ? (
-            <div className="empty-games-state">
-              <p style={{ fontWeight: 600, color: 'var(--forest-green)' }}>Loading catalog...</p>
-            </div>
+            <HomeCatalogSkeleton cardCount={12} />
           ) : visibleSections.length === 0 ? (
             <div className="empty-games-state neu-card">
               <p style={{ fontWeight: 700, color: 'var(--forest-green)', fontSize: '1.05rem' }}>

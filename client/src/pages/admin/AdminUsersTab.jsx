@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { TableRowsSkeleton } from '../../components/Skeleton';
 
 export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
   const { showToast } = useToast();
@@ -218,7 +219,7 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={8} style={{ textAlign: 'center', padding: '1.5rem' }}>Loading customer directory...</td></tr>
+                <TableRowsSkeleton cols={8} rows={6} />
               ) : filtered.length === 0 ? (
                 <tr><td colSpan={8} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>No customers found.</td></tr>
               ) : (

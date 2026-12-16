@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { CardListSkeleton } from '../../components/Skeleton';
 
 const DEFAULT_IMG = 'https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=600&q=80';
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1511512578047-dfb367046420?auto=format&fit=crop&w=1200&q=80';
@@ -565,8 +566,8 @@ export default function AdminProductEditorPage({ mode = 'create', gameId = '', o
 
   if (loading) {
     return (
-      <div className="admin-card" style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-muted)' }}>
-        Loading product editor...
+      <div className="admin-card">
+        <CardListSkeleton rows={5} />
       </div>
     );
   }

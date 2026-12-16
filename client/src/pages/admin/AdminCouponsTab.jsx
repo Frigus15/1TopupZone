@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { adminRequest } from '../../api/admin';
 import { useToast } from '../../context/ToastContext';
+import { TableRowsSkeleton } from '../../components/Skeleton';
 
 export default function AdminCouponsTab({ onUnauthorized }) {
   const { showToast } = useToast();
@@ -120,7 +121,7 @@ export default function AdminCouponsTab({ onUnauthorized }) {
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={8} style={{ textAlign: 'center', padding: '1.5rem' }}>Loading coupons...</td></tr>
+              <TableRowsSkeleton cols={8} rows={4} />
             ) : coupons.length === 0 ? (
               <tr><td colSpan={8} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>No promotional coupons created yet.</td></tr>
             ) : (
