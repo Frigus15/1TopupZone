@@ -43,6 +43,9 @@ export default function AdminPriceSyncTab({
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [syncingAction, setSyncingAction] = useState(''); // '' | 'raw' | 'live' | 'schedule' | 'smilerate'
   const [alertBox, setAlertBox] = useState(null);
+  const [topixMonitor, setTopixMonitor] = useState(null);
+  const [fetchDetails, setFetchDetails] = useState([]);
+  const [pingingTopix, setPingingTopix] = useState(false);
 
   useEffect(() => {
     if (initialScope) setScope(initialScope);
@@ -64,12 +67,30 @@ export default function AdminPriceSyncTab({
           { timeoutMs: live ? 95000 : 25000, onUnauthorized }
         );
         if (res.success && res.preview) {
+          if (res.topixMonitor) setTopixMonitor(res.topixMonitor);
+          if (live && Array.isArray(res.fetchDetails)) setFetchDetails(res.fetchDetails);
           setPreviewItems(res.preview);
           setPreviewMetaNote(
             live
               ? `${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Customer +${m}% / Reseller +${Number.isFinite(rm) && rm >= 0 ? rm : m}%`
               : `Previewing ${res.preview.length} item(s) at Customer +${m}% / Reseller +${Number.isFinite(rm) && rm >= 0 ? rm : m}%${Number(sr) > 0 ? ` • 1 SC = ${sr} USDT` : ''}`
           );
+          if (live && ((res.failedDetails && res.failedDetails.length > 0) || res.rateLimited)) {
+            const first = (res.failedDetails || [])[0];
+            setAlertBox({
+              ok: false,
+              title: res.rateLimited ? 'Topix Rate Limit Detected During Fetch' : 'Some Topix Games Failed to Fetch',
+              text: first
+                ? `${first.code}: ${first.message}${res.failedDetails.length > 1 ? ` (+${res.failedDetails.length - 1} more failed)` : ''}`
+                : `${(res.failedCodes || []).join(', ')} failed`,
+            });
+          } else if (live) {
+            setAlertBox({
+              ok: true,
+              title: 'Live Topix Fetch Complete',
+              text: `Fetched ${res.topixGamesFetched || 0} Topix game(s), matched ${res.liveMatchedCount || 0} packages.`,
+            });
+          }
         }
       } catch (err) {
         if (err.message !== 'Unauthorized') showToast('Error loading preview rates', 'error');
@@ -113,7 +134,13 @@ export default function AdminPriceSyncTab({
           setAutoSyncMeta(settingsRes.autoSync);
           setAutoEnabled(Boolean(settingsRes.autoSync.enabled));
           if (settingsRes.autoSync.intervalMinutes) setIntervalMinutes(Number(settingsRes.autoSync.intervalMinutes));
+          if (Array.isArray(settingsRes.autoSync.lastSummary?.fetchDetails)) {
+            setFetchDetails(settingsRes.autoSync.lastSummary.fetchDetails);
+          }
           lastRunRef.current = settingsRes.autoSync.lastRunAt || null;
+        }
+        if (settingsRes.topixMonitor) {
+          setTopixMonitor(settingsRes.topixMonitor);
         }
       }
 
@@ -138,15 +165,46 @@ export default function AdminPriceSyncTab({
     loadInitial();
   }, [loadInitial]);
 
-  // Poll scheduler status every 20s while tab is open
+  const refreshLiveMonitor = useCallback(async () => {
+    try {
+      const res = await adminRequest('/api/admin/topix/live-status', {}, { onUnauthorized });
+      if (res?.success && res.monitor) setTopixMonitor(res.monitor);
+    } catch {
+      // Ignore silent poll errors
+    }
+  }, [onUnauthorized]);
+
+  async function handlePingTopixNow() {
+    if (pingingTopix) return;
+    setPingingTopix(true);
+    try {
+      const res = await adminRequest('/api/admin/topix/ping', { method: 'POST' }, { onUnauthorized });
+      if (res?.monitor) setTopixMonitor(res.monitor);
+      if (res?.success) {
+        showToast(`✓ Topix API responded in ${res.pingMs}ms`, 'pink');
+      } else {
+        showToast(res?.message || res?.error || 'Topix ping reported an issue', 'error');
+      }
+    } catch {
+      showToast('Topix ping failed', 'error');
+    } finally {
+      setPingingTopix(false);
+    }
+  }
+
+  // Poll scheduler status every 20s while tab is open, and live API calls every 3s during sync
   useEffect(() => {
     const id = setInterval(async () => {
       try {
         const res = await adminRequest('/api/admin/price-sync/settings', {}, { onUnauthorized });
+        if (res?.topixMonitor) setTopixMonitor(res.topixMonitor);
         if (res?.success && res.autoSync) {
           const changed = res.autoSync.lastRunAt && res.autoSync.lastRunAt !== lastRunRef.current;
           lastRunRef.current = res.autoSync.lastRunAt || null;
           setAutoSyncMeta(res.autoSync);
+          if (Array.isArray(res.autoSync.lastSummary?.fetchDetails)) {
+            setFetchDetails(res.autoSync.lastSummary.fetchDetails);
+          }
           if (changed) loadPreview({ live: false });
         }
       } catch {
@@ -155,6 +213,14 @@ export default function AdminPriceSyncTab({
     }, 20000);
     return () => clearInterval(id);
   }, [onUnauthorized, loadPreview]);
+
+  useEffect(() => {
+    if (!loadingPreview && !syncingAction) return undefined;
+    const id = setInterval(() => {
+      refreshLiveMonitor();
+    }, 3000);
+    return () => clearInterval(id);
+  }, [loadingPreview, syncingAction, refreshLiveMonitor]);
 
   async function saveAutoSchedule({ nextEnabled = autoEnabled, nextInterval = intervalMinutes, runNow = false } = {}) {
     setSyncingAction('schedule');
@@ -173,6 +239,7 @@ export default function AdminPriceSyncTab({
         { timeoutMs: runNow ? 95000 : 25000, onUnauthorized }
       );
       if (res.success) {
+        if (res.topixMonitor) setTopixMonitor(res.topixMonitor);
         if (res.defaultProfitPercent !== undefined) setSavedMargin(Number(res.defaultProfitPercent));
         if (res.resellerProfitPercent !== undefined) setSavedResellerMargin(Number(res.resellerProfitPercent));
         if (res.smileCoinRate !== undefined) setSavedSmileCoinRate(Number(res.smileCoinRate));
@@ -181,11 +248,24 @@ export default function AdminPriceSyncTab({
           setAutoSyncMeta(res.autoSync);
           setAutoEnabled(Boolean(res.autoSync.enabled));
         }
+        if (Array.isArray(res.syncResult?.fetchDetails)) {
+          setFetchDetails(res.syncResult.fetchDetails);
+        }
         if (res.syncResult?.preview) {
           setPreviewItems(res.syncResult.preview);
           setPreviewMetaNote(
             `${res.syncResult.liveMatchedCount || 0} matched live (${res.syncResult.rawChangedCount || 0} raw changes) • Calculated from Raw Price`
           );
+        }
+        if (res.syncResult?.failedDetails?.length > 0 || res.syncResult?.rateLimited) {
+          const first = (res.syncResult.failedDetails || [])[0];
+          setAlertBox({
+            ok: false,
+            title: res.syncResult.rateLimited ? 'Auto-Sync Hit Topix Rate Limit' : 'Auto-Sync Had Topix Errors',
+            text: first
+              ? `${first.code}: ${first.message}`
+              : (res.autoSync?.lastError || 'Some Topix calls failed'),
+          });
         }
         showToast(res.message, 'pink');
       } else {
@@ -306,7 +386,13 @@ export default function AdminPriceSyncTab({
         { timeoutMs: 95000, onUnauthorized }
       );
       if (res.success) {
-        showToast(res.message, 'pink');
+        if (res.topixMonitor) setTopixMonitor(res.topixMonitor);
+        if (Array.isArray(res.fetchDetails)) setFetchDetails(res.fetchDetails);
+        const hasFailures = Boolean(res.rateLimited || (res.failedDetails && res.failedDetails.length > 0));
+        showToast(
+          hasFailures ? 'Sync finished with Topix rate-limit/errors (see diagnostics below)' : res.message,
+          hasFailures ? 'error' : 'pink'
+        );
         if (!rawOnly) {
           setSavedMargin(margin);
           setSavedResellerMargin(resellerMargin);
@@ -316,10 +402,15 @@ export default function AdminPriceSyncTab({
           lastRunRef.current = res.autoSync.lastRunAt || null;
           setAutoSyncMeta(res.autoSync);
         }
+        const firstFail = (res.failedDetails || [])[0];
         setAlertBox({
-          ok: true,
-          title: rawOnly ? 'Raw Prices Updated!' : 'Customer & Reseller Rates Synced!',
-          text: `${res.message} (${res.liveMatchedCount || 0} live Topix, ${res.rawChangedCount || 0} raw changes)`,
+          ok: !hasFailures,
+          title: hasFailures
+            ? (res.rateLimited ? 'Sync Hit Topix Rate Limit (429)' : 'Sync Completed With Topix Failures')
+            : (rawOnly ? 'Raw Prices Updated!' : 'Customer & Reseller Rates Synced!'),
+          text: hasFailures && firstFail
+            ? `${res.topixGamesFetched || 0} fetched, ${res.failedDetails.length} failed — ${firstFail.code}: ${firstFail.message}`
+            : `${res.message} (${res.liveMatchedCount || 0} live Topix, ${res.rawChangedCount || 0} raw changes)`,
         });
         if (Array.isArray(res.preview)) {
           setPreviewItems(res.preview);
@@ -403,6 +494,176 @@ export default function AdminPriceSyncTab({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Live Topix API Response & Per-Game Sync Diagnostics */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>⚡ Price Sync Topix API Response</h3>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '0.2rem 0.6rem',
+                borderRadius: 9999,
+                fontSize: '0.73rem',
+                fontWeight: 700,
+                background:
+                  topixMonitor?.health === 'rate_limited'
+                    ? 'rgba(217, 119, 6, 0.14)'
+                    : topixMonitor?.health === 'degraded'
+                    ? 'rgba(220, 38, 38, 0.12)'
+                    : topixMonitor?.health === 'healthy'
+                    ? 'rgba(5, 150, 105, 0.12)'
+                    : 'rgba(100, 116, 139, 0.12)',
+                color:
+                  topixMonitor?.health === 'rate_limited'
+                    ? '#92400E'
+                    : topixMonitor?.health === 'degraded'
+                    ? '#991B1B'
+                    : topixMonitor?.health === 'healthy'
+                    ? '#065F46'
+                    : '#475569',
+              }}
+            >
+              {topixMonitor?.health === 'rate_limited'
+                ? '🟠 Rate Limited (429)'
+                : topixMonitor?.health === 'degraded'
+                ? '🔴 Issue Detected'
+                : topixMonitor?.health === 'healthy'
+                ? '🟢 Operational'
+                : topixMonitor?.health === 'unconfigured'
+                ? '🟡 Unconfigured'
+                : '⚪ Idle'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button type="button" className="action-btn-sm" onClick={refreshLiveMonitor}>
+              🔄 Refresh Status
+            </button>
+            <button type="button" className="action-btn-sm" onClick={handlePingTopixNow} disabled={pingingTopix}>
+              {pingingTopix ? '⏳ Testing...' : '⚡ Test Topix Call'}
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.77rem', color: 'var(--text-muted)', marginBottom: '0.7rem' }}>
+          <span>API Calls: <strong style={{ color: 'var(--forest-green)' }}>{topixMonitor?.counts?.total ?? 0}</strong></span>
+          <span>• OK: <strong style={{ color: '#059669' }}>{topixMonitor?.counts?.ok ?? 0}</strong></span>
+          <span>• Rate Limits (429): <strong style={{ color: (topixMonitor?.counts?.rateLimited || 0) > 0 ? '#D97706' : 'inherit' }}>{topixMonitor?.counts?.rateLimited ?? 0}</strong></span>
+          <span>• Errors: <strong style={{ color: (topixMonitor?.counts?.errors || 0) > 0 ? '#DC2626' : 'inherit' }}>{topixMonitor?.counts?.errors ?? 0}</strong></span>
+          {autoSyncMeta?.lastStatus && (
+            <span>• Last Scheduler Status: <strong>{autoSyncMeta.lastStatus}</strong></span>
+          )}
+        </div>
+
+        {autoSyncMeta?.lastError && (
+          <div
+            style={{
+              padding: '0.55rem 0.8rem',
+              borderRadius: 8,
+              marginBottom: '0.75rem',
+              background: autoSyncMeta.lastStatus === 'rate_limited' ? 'rgba(217, 119, 6, 0.12)' : 'rgba(220, 38, 38, 0.1)',
+              border: `1px solid ${autoSyncMeta.lastStatus === 'rate_limited' ? 'rgba(217, 119, 6, 0.35)' : 'rgba(220, 38, 38, 0.3)'}`,
+              color: autoSyncMeta.lastStatus === 'rate_limited' ? '#92400E' : '#991B1B',
+              fontSize: '0.79rem',
+              fontWeight: 600,
+            }}
+          >
+            ⚠️ Scheduler Issue: {autoSyncMeta.lastError}
+          </div>
+        )}
+
+        {fetchDetails.length > 0 ? (
+          <div className="admin-table-wrap" style={{ marginBottom: topixMonitor?.recentCalls?.length ? '0.85rem' : 0 }}>
+            <table className="admin-table">
+              <thead>
+                <tr>
+                  <th>Topix Code</th>
+                  <th>Status</th>
+                  <th>Code</th>
+                  <th>Latency</th>
+                  <th>Topix Response / Issue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fetchDetails.map((d, idx) => {
+                  const isOk = d.status === 'ok';
+                  const isRl = d.status === 'rate_limited' || d.rateLimited;
+                  return (
+                    <tr key={`${d.code}_${idx}`}>
+                      <td><code className="mono" style={{ fontWeight: 700 }}>{d.code}</code></td>
+                      <td>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            padding: '0.15rem 0.45rem',
+                            borderRadius: 6,
+                            fontSize: '0.7rem',
+                            fontWeight: 800,
+                            background: isOk ? 'rgba(5, 150, 105, 0.12)' : isRl ? 'rgba(217, 119, 6, 0.16)' : 'rgba(220, 38, 38, 0.14)',
+                            color: isOk ? '#065F46' : isRl ? '#92400E' : '#991B1B',
+                          }}
+                        >
+                          {isOk ? 'OK' : isRl ? 'RATE LIMIT' : 'ERROR'}
+                        </span>
+                      </td>
+                      <td className="mono" style={{ fontSize: '0.75rem' }}>{d.httpStatus ?? d.apiCode ?? '—'}</td>
+                      <td style={{ fontSize: '0.76rem' }}>{d.latencyMs ?? 0}ms</td>
+                      <td style={{ fontSize: '0.77rem', color: isOk ? 'var(--text-muted)' : isRl ? '#92400E' : '#991B1B' }}>
+                        {d.message || '—'}
+                        {d.retryAfterSec ? ` (Retry ~${d.retryAfterSec}s)` : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+
+        {(() => {
+          const syncCalls = (topixMonitor?.recentCalls || []).filter((c) => c.endpoint === '/topix_api_denominations' || c.status !== 'ok').slice(0, 6);
+          const listToShow = syncCalls.length > 0 ? syncCalls : (topixMonitor?.recentCalls || []).slice(0, 5);
+          if (listToShow.length === 0) {
+            return (
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: 0 }}>
+                Run &ldquo;🔍 Fetch &amp; Preview&rdquo;, &ldquo;Sync &amp; Apply Live&rdquo;, or &ldquo;💾 Save &amp; Run Now&rdquo; to inspect exact Topix API responses per game here.
+              </p>
+            );
+          }
+          return (
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+              <strong style={{ display: 'block', marginBottom: 4, color: 'var(--forest-green)' }}>Recent Live Topix Responses:</strong>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {listToShow.map((c) => (
+                  <div
+                    key={c.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: '0.6rem',
+                      flexWrap: 'wrap',
+                      padding: '0.35rem 0.6rem',
+                      borderRadius: 8,
+                      background: c.status === 'ok' ? 'rgba(20, 66, 52, 0.04)' : c.rateLimited ? 'rgba(217, 119, 6, 0.12)' : 'rgba(220, 38, 38, 0.09)',
+                    }}
+                  >
+                    <span>
+                      <code className="mono">{c.endpoint}</code> •{' '}
+                      <strong style={{ color: c.status === 'ok' ? '#059669' : c.rateLimited ? '#D97706' : '#DC2626' }}>
+                        {c.status.toUpperCase()} {c.httpStatus ?? c.apiCode ?? ''}
+                      </strong>{' '}
+                      ({c.latencyMs}ms) — {c.message}
+                    </span>
+                    <span style={{ whiteSpace: 'nowrap' }}>{new Date(c.timestamp).toLocaleTimeString()}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Smile.One Coin Rate Card */}

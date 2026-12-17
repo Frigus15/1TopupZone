@@ -2805,11 +2805,12 @@ function sleepMs(ms) {
 async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
   const pricelistsByGameId = {};
   const failedCodes = [];
+  const fetchDetails = [];
   let topixFetchedCount = 0;
   let rateLimited = false;
 
   if (!TOPIX_CONFIG.apiKey || !Array.isArray(games) || games.length === 0) {
-    return { pricelistsByGameId, failedCodes, topixFetchedCount, rateLimited };
+    return { pricelistsByGameId, failedCodes, fetchDetails, topixFetchedCount, rateLimited };
   }
 
   const codeToGames = new Map();
@@ -2831,29 +2832,77 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
       await sleepMs(delayMs);
     }
     try {
+      let retried = false;
+      const started = Date.now();
       let data = await topix.getPricelist(code);
       if (isTopixRateLimitResponse(data)) {
         rateLimited = true;
+        retried = true;
         const waitMs = (extractRetryAfterSeconds(data, 14) + 1) * 1000;
         await sleepMs(waitMs);
         data = await topix.getPricelist(code);
       }
+      const latencyMs = Date.now() - started;
+      const httpStatus = (data && data._httpStatus) ?? null;
+      const apiCode = (data && data.code !== undefined && data.code !== null) ? Number(data.code) : null;
+      const msg = sanitizeTopixMonitorMessage((data && (data.message || data.error || data.detail)) || '');
+
       if (isValidTopixPricelist(data)) {
         topixFetchedCount++;
         pricelistsByGameId[code.toLowerCase()] = data;
         for (const gid of gameIds) {
           pricelistsByGameId[gid] = data;
         }
+        const denomCount = Object.entries(data).filter(([k, v]) => {
+          if (['code', 'status', 'message', 'error', 'detail'].includes(String(k).toLowerCase())) return false;
+          return Number.isFinite(Number(v)) && Number(v) > 0;
+        }).length;
+        fetchDetails.push({
+          code,
+          gameIds,
+          status: 'ok',
+          httpStatus,
+          apiCode,
+          retried,
+          rateLimited: false,
+          denomCount,
+          latencyMs,
+          message: retried ? `Recovered after rate-limit retry (${denomCount} rates)` : `OK (${denomCount} rates)`
+        });
       } else {
-        if (isTopixRateLimitResponse(data)) rateLimited = true;
+        const rlNow = isTopixRateLimitResponse(data);
+        if (rlNow) rateLimited = true;
         failedCodes.push(code);
+        fetchDetails.push({
+          code,
+          gameIds,
+          status: rlNow ? 'rate_limited' : 'error',
+          httpStatus,
+          apiCode,
+          retried,
+          rateLimited: rlNow,
+          retryAfterSec: (data && data._retryAfterSec) || null,
+          latencyMs,
+          message: msg || 'Empty or invalid Topix pricelist response'
+        });
       }
     } catch (e) {
       failedCodes.push(code);
+      fetchDetails.push({
+        code,
+        gameIds,
+        status: 'error',
+        httpStatus: 500,
+        apiCode: 500,
+        retried: false,
+        rateLimited: false,
+        latencyMs: 0,
+        message: sanitizeTopixMonitorMessage(e.message || 'Network exception')
+      });
     }
   }
 
-  return { pricelistsByGameId, failedCodes, topixFetchedCount, rateLimited };
+  return { pricelistsByGameId, failedCodes, fetchDetails, topixFetchedCount, rateLimited };
 }
 
 let isAutoRateSyncRunning = false;
@@ -2890,7 +2939,8 @@ async function runLiveTopixRateSync({
 
   const fetchResult = (live && TOPIX_CONFIG.apiKey)
     ? await fetchTopixPricelistsForGames(targetGames)
-    : { pricelistsByGameId: {}, failedCodes: [], topixFetchedCount: 0 };
+    : { pricelistsByGameId: {}, failedCodes: [], fetchDetails: [], topixFetchedCount: 0, rateLimited: false };
+  const failedDetails = (fetchResult.fetchDetails || []).filter(d => d.status !== 'ok');
 
   if (persist) {
     const syncResult = await db.syncCatalogWithTopixRates({
@@ -2909,6 +2959,8 @@ async function runLiveTopixRateSync({
       rawChangedCount: syncResult.rawChangedCount,
       topixGamesFetched: fetchResult.topixFetchedCount,
       failedCodes: fetchResult.failedCodes,
+      fetchDetails: fetchResult.fetchDetails || [],
+      failedDetails,
       rateLimited: Boolean(fetchResult.rateLimited),
       profitPercent: margin,
       resellerProfitPercent: resellerMargin,
@@ -2920,9 +2972,14 @@ async function runLiveTopixRateSync({
     const currentAuto = await getAutoSyncConfig();
     const mins = clampAutoSyncMinutes(currentAuto.intervalMinutes);
     const hasTopixKey = Boolean(TOPIX_CONFIG.apiKey);
-    const isFailedLiveFetch = live && hasTopixKey && targetGames.length > 0 && fetchResult.topixFetchedCount === 0;
+    const hasPartialOrFullFailure = live && hasTopixKey && failedDetails.length > 0;
+    const isFailedLiveFetch = live && hasTopixKey && targetGames.length > 0 && fetchResult.topixFetchedCount === 0 && failedDetails.length > 0;
     const nextRunMs = currentAuto.enabled
       ? (isFailedLiveFetch ? Date.now() + Math.min(mins * 60 * 1000, 5 * 60 * 1000) : Date.now() + mins * 60 * 1000)
+      : null;
+    const firstIssue = failedDetails[0];
+    const detailedErr = hasPartialOrFullFailure
+      ? `${firstIssue.rateLimited ? 'Rate limit' : 'Error'} on ${firstIssue.code}${failedDetails.length > 1 ? ` (+${failedDetails.length - 1} more)` : ''}: ${firstIssue.message}`
       : null;
 
     await db.setSetting('auto_rate_sync_config', {
@@ -2932,10 +2989,8 @@ async function runLiveTopixRateSync({
       lastTrigger: trigger,
       lastStatus: fetchResult.rateLimited
         ? 'rate_limited'
-        : (fetchResult.topixFetchedCount > 0 || !hasTopixKey || !live ? 'success' : 'fallback_used'),
-      lastError: isFailedLiveFetch
-        ? (fetchResult.rateLimited ? 'Topix API rate limit hit; retrying shortly' : 'Topix rates unavailable; used stored Raw Price')
-        : null,
+        : (failedDetails.length === 0 || !hasTopixKey || !live ? 'success' : (fetchResult.topixFetchedCount > 0 ? 'partial' : 'fallback_used')),
+      lastError: detailedErr,
       lastSummary: summary
     });
 
@@ -3038,6 +3093,9 @@ async function runLiveTopixRateSync({
     rawChangedCount,
     topixGamesFetched: fetchResult.topixFetchedCount,
     failedCodes: fetchResult.failedCodes,
+    fetchDetails: fetchResult.fetchDetails || [],
+    failedDetails,
+    rateLimited: Boolean(fetchResult.rateLimited),
     preview
   };
 }
@@ -3123,7 +3181,8 @@ app.get('/api/admin/price-sync/settings', requireAdminAuth, async (req, res) => 
       resellerProfitPercent: Number(resellerProfitPercent),
       smileCoinRate: Number(smileCoinRate),
       topixConfigured: Boolean(TOPIX_CONFIG.apiKey),
-      autoSync
+      autoSync,
+      topixMonitor: getTopixMonitorSnapshot()
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3204,7 +3263,8 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
       resellerProfitPercent: activeResellerMargin,
       smileCoinRate: activeSmileCoinRate,
       syncResult: syncSummary,
-      autoSync: finalAutoConfig
+      autoSync: finalAutoConfig,
+      topixMonitor: getTopixMonitorSnapshot()
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3328,7 +3388,8 @@ app.get('/api/admin/price-sync/preview', requireAdminAuth, async (req, res) => {
 
     res.json({
       success: true,
-      ...result
+      ...result,
+      topixMonitor: getTopixMonitorSnapshot()
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3389,7 +3450,8 @@ app.post('/api/admin/price-sync', requireAdminAuth, async (req, res) => {
       success: true,
       message: msg,
       ...result,
-      autoSync: await getAutoSyncConfig()
+      autoSync: await getAutoSyncConfig(),
+      topixMonitor: getTopixMonitorSnapshot()
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
