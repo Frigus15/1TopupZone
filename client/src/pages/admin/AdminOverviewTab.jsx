@@ -251,7 +251,7 @@ export default function AdminOverviewTab({
                 </tr>
               </thead>
               <tbody>
-                {recentTopixCalls.slice(0, 8).map((c) => {
+                {recentTopixCalls.slice(0, 3).map((c) => {
                   const st = getCallStatusStyle(c.status);
                   return (
                     <tr key={c.id}>
@@ -292,7 +292,7 @@ export default function AdminOverviewTab({
           </div>
         ) : (
           <p style={{ color: 'var(--text-muted)', fontSize: '0.82rem', margin: 0 }}>
-            Waiting for live Topix API activity — calls made during ID checks, orders, price syncs, or clicking &ldquo;⚡ Test Topix Call&rdquo; appear here automatically.
+            Waiting for live Topix API activity — latest 3 calls from ID checks, orders, or clicking &ldquo;⚡ Test Topix Call&rdquo; appear here automatically.
           </p>
         )}
       </div>

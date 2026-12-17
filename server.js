@@ -348,14 +348,20 @@ function resolveStoreCategory(rawCategory, customCategories = []) {
 const topixHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 25, keepAliveMsecs: 30000 });
 const topixHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 25, keepAliveMsecs: 30000 });
 
-// Real-Time In-Memory Topix API Call Monitor (tracks rate limits, timeouts, errors, and latency)
-const TOPIX_MONITOR_HISTORY_LIMIT = 20;
-const topixMonitorState = {
-  counts: { total: 0, ok: 0, rateLimited: 0, errors: 0, warnings: 0 },
-  lastCall: null,
-  lastRateLimit: null,
-  lastIssue: null,
-  recentCalls: []
+// Real-Time In-Memory Topix API Call Monitors (isolated buckets: Overview vs Price Sync, capped at latest 3)
+const TOPIX_MONITOR_HISTORY_LIMIT = 3;
+function createTopixMonitorBucket() {
+  return {
+    counts: { total: 0, ok: 0, rateLimited: 0, errors: 0, warnings: 0 },
+    lastCall: null,
+    lastRateLimit: null,
+    lastIssue: null,
+    recentCalls: []
+  };
+}
+const topixMonitors = {
+  overview: createTopixMonitorBucket(),
+  priceSync: createTopixMonitorBucket()
 };
 
 function sanitizeTopixMonitorMessage(rawMsg) {
@@ -366,7 +372,8 @@ function sanitizeTopixMonitorMessage(rawMsg) {
   return text.slice(0, 220);
 }
 
-function recordTopixApiCall({ endpoint, val, httpStatus = null, retryAfterSec = null, durationMs = 0 }) {
+function recordTopixApiCall({ monitorGroup = 'overview', endpoint, val, httpStatus = null, retryAfterSec = null, durationMs = 0 }) {
+  const bucket = topixMonitors[monitorGroup] || topixMonitors.overview;
   const apiCode = (val && val.code !== undefined && val.code !== null) ? Number(val.code) : null;
   const effectiveHttp = httpStatus !== null ? Number(httpStatus) : (Number.isFinite(apiCode) ? apiCode : null);
   const msg = sanitizeTopixMonitorMessage((val && (val.message || val.error || val.detail)) || '');
@@ -424,29 +431,30 @@ function recordTopixApiCall({ endpoint, val, httpStatus = null, retryAfterSec = 
     message: msg || (status === 'ok' ? 'OK' : 'Upstream request issue')
   };
 
-  topixMonitorState.counts.total += 1;
-  if (status === 'ok') topixMonitorState.counts.ok += 1;
-  else if (status === 'rate_limited') topixMonitorState.counts.rateLimited += 1;
-  else if (status === 'warn') topixMonitorState.counts.warnings += 1;
-  else topixMonitorState.counts.errors += 1;
+  bucket.counts.total += 1;
+  if (status === 'ok') bucket.counts.ok += 1;
+  else if (status === 'rate_limited') bucket.counts.rateLimited += 1;
+  else if (status === 'warn') bucket.counts.warnings += 1;
+  else bucket.counts.errors += 1;
 
-  topixMonitorState.lastCall = entry;
+  bucket.lastCall = entry;
   if (status === 'rate_limited') {
-    topixMonitorState.lastRateLimit = entry;
-    topixMonitorState.lastIssue = entry;
+    bucket.lastRateLimit = entry;
+    bucket.lastIssue = entry;
   } else if (status === 'timeout' || status === 'error') {
-    topixMonitorState.lastIssue = entry;
+    bucket.lastIssue = entry;
   }
 
-  topixMonitorState.recentCalls.unshift(entry);
-  if (topixMonitorState.recentCalls.length > TOPIX_MONITOR_HISTORY_LIMIT) {
-    topixMonitorState.recentCalls.length = TOPIX_MONITOR_HISTORY_LIMIT;
+  bucket.recentCalls.unshift(entry);
+  if (bucket.recentCalls.length > TOPIX_MONITOR_HISTORY_LIMIT) {
+    bucket.recentCalls.length = TOPIX_MONITOR_HISTORY_LIMIT;
   }
 }
 
-function getTopixMonitorSnapshot() {
-  const last = topixMonitorState.lastCall;
-  const lastRl = topixMonitorState.lastRateLimit;
+function getTopixMonitorSnapshot(monitorGroup = 'overview') {
+  const bucket = topixMonitors[monitorGroup] || topixMonitors.overview;
+  const last = bucket.lastCall;
+  const lastRl = bucket.lastRateLimit;
   let health = 'idle';
   if (!TOPIX_CONFIG.apiKey) {
     health = 'unconfigured';
@@ -468,17 +476,17 @@ function getTopixMonitorSnapshot() {
     configured: Boolean(TOPIX_CONFIG.apiKey),
     health,
     baseUrl: TOPIX_CONFIG.baseUrl,
-    counts: { ...topixMonitorState.counts },
+    counts: { ...bucket.counts },
     lastCall: last,
     lastRateLimit: lastRl,
-    lastIssue: topixMonitorState.lastIssue,
-    recentCalls: topixMonitorState.recentCalls.slice(0, 12),
+    lastIssue: bucket.lastIssue,
+    recentCalls: bucket.recentCalls.slice(0, TOPIX_MONITOR_HISTORY_LIMIT),
     serverTime: new Date().toISOString()
   };
 }
 
 // Topix API Helper (Direct Server POST JSON over HTTPS with keep-alive + timeout)
-function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000) {
+function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000, { monitorGroup = 'overview' } = {}) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     let settled = false;
@@ -486,6 +494,7 @@ function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000) {
       if (!settled) {
         settled = true;
         recordTopixApiCall({
+          monitorGroup,
           endpoint,
           val,
           httpStatus: meta.httpStatus ?? (val && val._httpStatus) ?? null,
@@ -562,8 +571,10 @@ const topix = {
   checkId: async ({ game, userid, serverid, charname }) => {
     return topixPost('/checkid', { game, userid, serverid, charname }, Boolean(TOPIX_CONFIG.apiKey), 15000);
   },
-  getPricelist: async (game) => {
-    return topixPost('/topix_api_denominations', { game, currency: 'USD' }, true, 25000);
+  getPricelist: async (game, opts = {}) => {
+    return topixPost('/topix_api_denominations', { game, currency: 'USD' }, true, opts.timeoutMs || 35000, {
+      monitorGroup: opts.monitorGroup || 'overview'
+    });
   },
   submitOrder: async ({ game, userid, serverid, charname, denom, reference }) => {
     return topixPost('/topix_reseller_topup_api', { game, userid, serverid, charname, denom, reference }, true, 25000);
@@ -2802,7 +2813,51 @@ function sleepMs(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
+const PRICE_SYNC_REPORT_LIMIT = 3;
+const priceSyncLiveProgress = {
+  running: false,
+  phase: 'idle', // 'idle' | 'fetching' | 'saving' | 'done' | 'error'
+  trigger: null,
+  scope: 'all',
+  totalGames: 0,
+  completedGames: 0,
+  percent: 0,
+  currentGameCode: null,
+  currentGameName: null,
+  waitNote: '',
+  startedAt: null,
+  finishedAt: null,
+  fetchDetails: [],
+  recentReports: []
+};
+
+function getPriceSyncLiveProgressSnapshot() {
+  return {
+    running: Boolean(priceSyncLiveProgress.running),
+    phase: priceSyncLiveProgress.phase,
+    trigger: priceSyncLiveProgress.trigger,
+    scope: priceSyncLiveProgress.scope,
+    totalGames: priceSyncLiveProgress.totalGames,
+    completedGames: priceSyncLiveProgress.completedGames,
+    percent: priceSyncLiveProgress.percent,
+    currentGameCode: priceSyncLiveProgress.currentGameCode,
+    currentGameName: priceSyncLiveProgress.currentGameName,
+    waitNote: priceSyncLiveProgress.waitNote,
+    startedAt: priceSyncLiveProgress.startedAt,
+    finishedAt: priceSyncLiveProgress.finishedAt,
+    fetchDetails: priceSyncLiveProgress.fetchDetails.slice(0, 30),
+    recentReports: priceSyncLiveProgress.recentReports.slice(0, PRICE_SYNC_REPORT_LIMIT)
+  };
+}
+
+function recordPriceSyncReport(report) {
+  priceSyncLiveProgress.recentReports.unshift(report);
+  if (priceSyncLiveProgress.recentReports.length > PRICE_SYNC_REPORT_LIMIT) {
+    priceSyncLiveProgress.recentReports.length = PRICE_SYNC_REPORT_LIMIT;
+  }
+}
+
+async function fetchTopixPricelistsForGames(games, { delayMs = 2000, maxRetries = 2, onProgress = null } = {}) {
   const pricelistsByGameId = {};
   const failedCodes = [];
   const fetchDetails = [];
@@ -2813,34 +2868,85 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
     return { pricelistsByGameId, failedCodes, fetchDetails, topixFetchedCount, rateLimited };
   }
 
-  const codeToGames = new Map();
+  const codeToMeta = new Map();
   for (const g of games) {
     if (!g || !g.id) continue;
     if (String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone') continue;
     const cleanId = String(g.id).trim().toLowerCase();
     const topixCode = String(g.topixGameCode || TOPIX_GAME_MAP[cleanId] || cleanId).trim();
     if (!topixCode) continue;
-    if (!codeToGames.has(topixCode)) codeToGames.set(topixCode, []);
-    codeToGames.get(topixCode).push(cleanId);
+    if (!codeToMeta.has(topixCode)) {
+      codeToMeta.set(topixCode, { gameIds: [], gameNames: [] });
+    }
+    const meta = codeToMeta.get(topixCode);
+    meta.gameIds.push(cleanId);
+    meta.gameNames.push(String(g.name || cleanId));
   }
 
-  // Pace requests sequentially instead of bursting Promise.all so Topix API rate limits aren't tripped
-  const entries = Array.from(codeToGames.entries());
+  // Pace requests sequentially with generous breathing room so Topix API won't rate-limit or time out
+  const entries = Array.from(codeToMeta.entries());
+  const totalGames = entries.length;
+  onProgress?.({
+    phase: totalGames > 0 ? 'fetching' : 'saving',
+    totalGames,
+    completedGames: 0,
+    percent: totalGames === 0 ? 100 : 0,
+    currentGameCode: entries[0]?.[0] || null,
+    currentGameName: entries[0]?.[1]?.gameNames?.[0] || null,
+    waitNote: totalGames > 0 ? `Starting paced sync across ${totalGames} Topix game(s)...` : '',
+    fetchDetails: []
+  });
+
   for (let i = 0; i < entries.length; i++) {
-    const [code, gameIds] = entries[i];
+    const [code, meta] = entries[i];
+    const displayName = meta.gameNames.join(', ');
     if (i > 0 && delayMs > 0) {
+      onProgress?.({
+        phase: 'fetching',
+        totalGames,
+        completedGames: i,
+        percent: Math.round((i / totalGames) * 100),
+        currentGameCode: code,
+        currentGameName: displayName,
+        waitNote: `Giving Topix API ${(delayMs / 1000).toFixed(1)}s breathing room before ${displayName}...`
+      });
       await sleepMs(delayMs);
     }
+
+    onProgress?.({
+      phase: 'fetching',
+      totalGames,
+      completedGames: i,
+      percent: Math.round((i / totalGames) * 100),
+      currentGameCode: code,
+      currentGameName: displayName,
+      waitNote: `Fetching live rates for ${displayName} (${code})...`
+    });
+
     try {
       let retried = false;
       const started = Date.now();
-      let data = await topix.getPricelist(code);
-      if (isTopixRateLimitResponse(data)) {
-        rateLimited = true;
+      let data = await topix.getPricelist(code, { monitorGroup: 'priceSync', timeoutMs: 35000 });
+      for (let attempt = 0; attempt < maxRetries; attempt++) {
+        const rl = isTopixRateLimitResponse(data);
+        const timedOut = Number(data?.code) === 504 || Number(data?._httpStatus) === 504;
+        if (!rl && !timedOut) break;
+        if (rl) rateLimited = true;
         retried = true;
-        const waitMs = (extractRetryAfterSeconds(data, 14) + 1) * 1000;
+        const waitMs = rl ? (extractRetryAfterSeconds(data, 15) + 2) * 1000 : 4000;
+        onProgress?.({
+          phase: 'fetching',
+          totalGames,
+          completedGames: i,
+          percent: Math.round((i / totalGames) * 100),
+          currentGameCode: code,
+          currentGameName: displayName,
+          waitNote: rl
+            ? `Rate limit hit on ${displayName} — cooling down ${Math.round(waitMs / 1000)}s before retry...`
+            : `Timeout on ${displayName} — retrying in ${Math.round(waitMs / 1000)}s...`
+        });
         await sleepMs(waitMs);
-        data = await topix.getPricelist(code);
+        data = await topix.getPricelist(code, { monitorGroup: 'priceSync', timeoutMs: 35000 });
       }
       const latencyMs = Date.now() - started;
       const httpStatus = (data && data._httpStatus) ?? null;
@@ -2850,7 +2956,7 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
       if (isValidTopixPricelist(data)) {
         topixFetchedCount++;
         pricelistsByGameId[code.toLowerCase()] = data;
-        for (const gid of gameIds) {
+        for (const gid of meta.gameIds) {
           pricelistsByGameId[gid] = data;
         }
         const denomCount = Object.entries(data).filter(([k, v]) => {
@@ -2859,7 +2965,8 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
         }).length;
         fetchDetails.push({
           code,
-          gameIds,
+          gameName: displayName,
+          gameIds: meta.gameIds,
           status: 'ok',
           httpStatus,
           apiCode,
@@ -2867,7 +2974,7 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
           rateLimited: false,
           denomCount,
           latencyMs,
-          message: retried ? `Recovered after rate-limit retry (${denomCount} rates)` : `OK (${denomCount} rates)`
+          message: retried ? `Recovered after cooldown retry (${denomCount} rates)` : `OK (${denomCount} rates)`
         });
       } else {
         const rlNow = isTopixRateLimitResponse(data);
@@ -2875,7 +2982,8 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
         failedCodes.push(code);
         fetchDetails.push({
           code,
-          gameIds,
+          gameName: displayName,
+          gameIds: meta.gameIds,
           status: rlNow ? 'rate_limited' : 'error',
           httpStatus,
           apiCode,
@@ -2890,7 +2998,8 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
       failedCodes.push(code);
       fetchDetails.push({
         code,
-        gameIds,
+        gameName: displayName,
+        gameIds: meta.gameIds,
         status: 'error',
         httpStatus: 500,
         apiCode: 500,
@@ -2900,6 +3009,18 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 320 } = {}) {
         message: sanitizeTopixMonitorMessage(e.message || 'Network exception')
       });
     }
+
+    const doneCount = i + 1;
+    onProgress?.({
+      phase: 'fetching',
+      totalGames,
+      completedGames: doneCount,
+      percent: Math.round((doneCount / totalGames) * 100),
+      currentGameCode: code,
+      currentGameName: displayName,
+      waitNote: doneCount === totalGames ? 'Topix fetch finished.' : `Completed ${doneCount} of ${totalGames} games`,
+      fetchDetails: [...fetchDetails]
+    });
   }
 
   return { pricelistsByGameId, failedCodes, fetchDetails, topixFetchedCount, rateLimited };
@@ -2937,167 +3058,267 @@ async function runLiveTopixRateSync({
     ? (await db.getGames(true)).filter(g => String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone')
     : [await db.getGame(scopeGameId)].filter(Boolean);
 
-  const fetchResult = (live && TOPIX_CONFIG.apiKey)
-    ? await fetchTopixPricelistsForGames(targetGames)
-    : { pricelistsByGameId: {}, failedCodes: [], fetchDetails: [], topixFetchedCount: 0, rateLimited: false };
-  const failedDetails = (fetchResult.fetchDetails || []).filter(d => d.status !== 'ok');
+  const startedAt = new Date().toISOString();
+  const trackProgress = Boolean(live);
+  if (trackProgress) {
+    Object.assign(priceSyncLiveProgress, {
+      running: true,
+      phase: 'fetching',
+      trigger: persist ? trigger : 'live_preview',
+      scope: scopeGameId,
+      totalGames: 0,
+      completedGames: 0,
+      percent: 0,
+      currentGameCode: null,
+      currentGameName: null,
+      waitNote: 'Preparing Topix game list...',
+      startedAt,
+      finishedAt: null,
+      fetchDetails: []
+    });
+  }
 
-  if (persist) {
-    const syncResult = await db.syncCatalogWithTopixRates({
-      gameId: scopeGameId,
+  const updateProgress = (patch) => {
+    if (!trackProgress) return;
+    Object.assign(priceSyncLiveProgress, patch);
+  };
+
+  try {
+    const fetchResult = (live && TOPIX_CONFIG.apiKey)
+      ? await fetchTopixPricelistsForGames(targetGames, { onProgress: updateProgress })
+      : { pricelistsByGameId: {}, failedCodes: [], fetchDetails: [], topixFetchedCount: 0, rateLimited: false };
+    const failedDetails = (fetchResult.fetchDetails || []).filter(d => d.status !== 'ok');
+
+    if (persist) {
+      updateProgress({ phase: 'saving', waitNote: 'Applying synced prices to database...' });
+      const syncResult = await db.syncCatalogWithTopixRates({
+        gameId: scopeGameId,
+        profitPercent: margin,
+        resellerProfitPercent: resellerMargin,
+        smileCoinRate: effectiveSmileCoinRate,
+        pricelistsByGameId: fetchResult.pricelistsByGameId,
+        updateRetailPrices
+      });
+
+      const summary = {
+        updatedPackagesCount: syncResult.updatedCount,
+        syncedGamesCount: syncResult.syncedGamesCount,
+        liveMatchedCount: syncResult.liveMatchedCount,
+        rawChangedCount: syncResult.rawChangedCount,
+        topixGamesFetched: fetchResult.topixFetchedCount,
+        failedCodes: fetchResult.failedCodes,
+        fetchDetails: fetchResult.fetchDetails || [],
+        failedDetails,
+        rateLimited: Boolean(fetchResult.rateLimited),
+        profitPercent: margin,
+        resellerProfitPercent: resellerMargin,
+        smileCoinRate: effectiveSmileCoinRate,
+        updateRetailPrices,
+        syncedAt: syncResult.syncedAt
+      };
+
+      const currentAuto = await getAutoSyncConfig();
+      const mins = clampAutoSyncMinutes(currentAuto.intervalMinutes);
+      const hasTopixKey = Boolean(TOPIX_CONFIG.apiKey);
+      const hasPartialOrFullFailure = live && hasTopixKey && failedDetails.length > 0;
+      const isFailedLiveFetch = live && hasTopixKey && targetGames.length > 0 && fetchResult.topixFetchedCount === 0 && failedDetails.length > 0;
+      const nextRunMs = currentAuto.enabled
+        ? (isFailedLiveFetch ? Date.now() + Math.min(mins * 60 * 1000, 5 * 60 * 1000) : Date.now() + mins * 60 * 1000)
+        : null;
+      const firstIssue = failedDetails[0];
+      const detailedErr = hasPartialOrFullFailure
+        ? `${firstIssue.rateLimited ? 'Rate limit' : 'Error'} on ${firstIssue.code}${failedDetails.length > 1 ? ` (+${failedDetails.length - 1} more)` : ''}: ${firstIssue.message}`
+        : null;
+
+      await db.setSetting('auto_rate_sync_config', {
+        ...currentAuto,
+        lastRunAt: syncResult.syncedAt,
+        nextRunAt: nextRunMs ? new Date(nextRunMs).toISOString() : null,
+        lastTrigger: trigger,
+        lastStatus: fetchResult.rateLimited
+          ? 'rate_limited'
+          : (failedDetails.length === 0 || !hasTopixKey || !live ? 'success' : (fetchResult.topixFetchedCount > 0 ? 'partial' : 'fallback_used')),
+        lastError: detailedErr,
+        lastSummary: { ...summary, fetchDetails: (summary.fetchDetails || []).slice(0, 30), failedDetails: failedDetails.slice(0, 15) }
+      });
+
+      await db.logAuditEvent({
+        action: trigger === 'auto_scheduler' || trigger === 'cron' || trigger === 'request_catchup' ? 'AUTO_RATE_SYNC' : 'PRICE_SYNC_LIVE_TOPIX',
+        category: 'Prices',
+        actor,
+        details: `${trigger}: synced ${syncResult.liveMatchedCount}/${syncResult.updatedCount} live Topix raw prices (${syncResult.rawChangedCount} changed) at +${margin}% margin`,
+        metadata: summary
+      });
+
+      if (trackProgress) {
+        const finishedAt = new Date().toISOString();
+        Object.assign(priceSyncLiveProgress, {
+          running: false,
+          phase: 'done',
+          percent: 100,
+          waitNote: detailedErr || `Synced ${fetchResult.topixFetchedCount} Topix game(s), ${syncResult.rawChangedCount} raw price change(s).`,
+          finishedAt,
+          fetchDetails: fetchResult.fetchDetails || []
+        });
+        recordPriceSyncReport({
+          id: `psr_${Date.now()}`,
+          timestamp: finishedAt,
+          trigger,
+          scope: scopeGameId,
+          status: fetchResult.rateLimited ? 'rate_limited' : (failedDetails.length > 0 ? 'issue' : 'ok'),
+          topixGamesFetched: fetchResult.topixFetchedCount,
+          failedCount: failedDetails.length,
+          rawChangedCount: syncResult.rawChangedCount,
+          message: detailedErr || `Fetched ${fetchResult.topixFetchedCount} Topix game(s), ${syncResult.rawChangedCount} raw changes`
+        });
+      }
+
+      return {
+        ...summary,
+        scope: scopeGameId,
+        preview: syncResult.items
+      };
+    }
+
+    // Side-effect-free live preview using Topix API rates or Smile.One Coin formula -> rawPrice column
+    const preview = [];
+    let liveMatchedCount = 0;
+    let rawChangedCount = 0;
+
+    for (const g of targetGames) {
+      if (!g || !Array.isArray(g.packages)) continue;
+      const isSmileOne = String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone';
+      const cleanId = String(g.id).trim().toLowerCase();
+      const topixKey = g.topixGameCode ? String(g.topixGameCode).trim().toLowerCase() : null;
+      const pricelist = (!isSmileOne && (fetchResult.pricelistsByGameId[cleanId] || (topixKey ? fetchResult.pricelistsByGameId[topixKey] : null))) || null;
+
+      for (const p of g.packages) {
+        const previousRaw = db.resolvePackageRawPrice(p);
+        const match = pricelist ? db.findWholesaleMatch(p, pricelist) : null;
+        const coinRate = (p.coinRate !== undefined && p.coinRate !== null && Number(p.coinRate) > 0)
+          ? db.normalizeRawRate(p.coinRate)
+          : null;
+        let rawPrice = previousRaw;
+        let rawSource = 'stored_fallback';
+        let rawChanged = false;
+
+        if (isSmileOne) {
+          if (coinRate && effectiveSmileCoinRate > 0) {
+            rawPrice = db.normalizeRawRate(effectiveSmileCoinRate * coinRate);
+            rawSource = 'smile_coin_formula';
+            rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
+            if (rawChanged) rawChangedCount++;
+          }
+        } else if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
+          rawPrice = db.normalizeRawRate(match.rawPrice);
+          rawSource = 'topix_live';
+          rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
+          liveMatchedCount++;
+          if (rawChanged) rawChangedCount++;
+        }
+
+        const currentPrice = Number(p.price) || rawPrice;
+        const currentResellerPrice = (p.resellerPrice !== undefined && p.resellerPrice !== null && Number(p.resellerPrice) > 0)
+          ? Number(p.resellerPrice)
+          : currentPrice;
+        const newPrice = db.computeRetailFromRaw(rawPrice, margin);
+        const newResellerPrice = db.computeRetailFromRaw(rawPrice, resellerMargin);
+        const profitAmount = Number((newPrice - rawPrice).toFixed(2));
+        const resellerProfitAmount = Number((newResellerPrice - rawPrice).toFixed(2));
+        const priceDiff = Number((newPrice - currentPrice).toFixed(2));
+
+        preview.push({
+          gameId: g.id,
+          gameName: g.name,
+          apiProvider: g.apiProvider || 'topix',
+          topixCode: g.topixGameCode || null,
+          packageId: p.id,
+          packageName: p.name,
+          denom: p.denom,
+          coinRate,
+          rawPrice,
+          previousRawPrice: previousRaw,
+          rawSource,
+          rawChanged,
+          basePrice: rawPrice,
+          currentPrice: Number(currentPrice.toFixed(2)),
+          currentResellerPrice: Number(currentResellerPrice.toFixed(2)),
+          profitPercent: margin,
+          resellerProfitPercent: resellerMargin,
+          newPrice,
+          newResellerPrice,
+          profitAmount,
+          resellerProfitAmount,
+          priceDiff
+        });
+      }
+    }
+
+    if (trackProgress) {
+      const finishedAt = new Date().toISOString();
+      const firstIssue = failedDetails[0];
+      const previewMsg = firstIssue
+        ? `${firstIssue.rateLimited ? 'Rate limit' : 'Error'} on ${firstIssue.code}: ${firstIssue.message}`
+        : `Preview fetched ${fetchResult.topixFetchedCount} Topix game(s), ${liveMatchedCount} matched`;
+      Object.assign(priceSyncLiveProgress, {
+        running: false,
+        phase: 'done',
+        percent: 100,
+        waitNote: previewMsg,
+        finishedAt,
+        fetchDetails: fetchResult.fetchDetails || []
+      });
+      recordPriceSyncReport({
+        id: `psr_${Date.now()}`,
+        timestamp: finishedAt,
+        trigger: 'live_preview',
+        scope: scopeGameId,
+        status: fetchResult.rateLimited ? 'rate_limited' : (failedDetails.length > 0 ? 'issue' : 'ok'),
+        topixGamesFetched: fetchResult.topixFetchedCount,
+        failedCount: failedDetails.length,
+        rawChangedCount,
+        message: previewMsg
+      });
+    }
+
+    return {
       profitPercent: margin,
       resellerProfitPercent: resellerMargin,
       smileCoinRate: effectiveSmileCoinRate,
-      pricelistsByGameId: fetchResult.pricelistsByGameId,
-      updateRetailPrices
-    });
-
-    const summary = {
-      updatedPackagesCount: syncResult.updatedCount,
-      syncedGamesCount: syncResult.syncedGamesCount,
-      liveMatchedCount: syncResult.liveMatchedCount,
-      rawChangedCount: syncResult.rawChangedCount,
+      scope: scopeGameId,
+      totalItems: preview.length,
+      liveMatchedCount,
+      rawChangedCount,
       topixGamesFetched: fetchResult.topixFetchedCount,
       failedCodes: fetchResult.failedCodes,
       fetchDetails: fetchResult.fetchDetails || [],
       failedDetails,
       rateLimited: Boolean(fetchResult.rateLimited),
-      profitPercent: margin,
-      resellerProfitPercent: resellerMargin,
-      smileCoinRate: effectiveSmileCoinRate,
-      updateRetailPrices,
-      syncedAt: syncResult.syncedAt
+      preview
     };
-
-    const currentAuto = await getAutoSyncConfig();
-    const mins = clampAutoSyncMinutes(currentAuto.intervalMinutes);
-    const hasTopixKey = Boolean(TOPIX_CONFIG.apiKey);
-    const hasPartialOrFullFailure = live && hasTopixKey && failedDetails.length > 0;
-    const isFailedLiveFetch = live && hasTopixKey && targetGames.length > 0 && fetchResult.topixFetchedCount === 0 && failedDetails.length > 0;
-    const nextRunMs = currentAuto.enabled
-      ? (isFailedLiveFetch ? Date.now() + Math.min(mins * 60 * 1000, 5 * 60 * 1000) : Date.now() + mins * 60 * 1000)
-      : null;
-    const firstIssue = failedDetails[0];
-    const detailedErr = hasPartialOrFullFailure
-      ? `${firstIssue.rateLimited ? 'Rate limit' : 'Error'} on ${firstIssue.code}${failedDetails.length > 1 ? ` (+${failedDetails.length - 1} more)` : ''}: ${firstIssue.message}`
-      : null;
-
-    await db.setSetting('auto_rate_sync_config', {
-      ...currentAuto,
-      lastRunAt: syncResult.syncedAt,
-      nextRunAt: nextRunMs ? new Date(nextRunMs).toISOString() : null,
-      lastTrigger: trigger,
-      lastStatus: fetchResult.rateLimited
-        ? 'rate_limited'
-        : (failedDetails.length === 0 || !hasTopixKey || !live ? 'success' : (fetchResult.topixFetchedCount > 0 ? 'partial' : 'fallback_used')),
-      lastError: detailedErr,
-      lastSummary: summary
-    });
-
-    await db.logAuditEvent({
-      action: trigger === 'auto_scheduler' || trigger === 'cron' || trigger === 'request_catchup' ? 'AUTO_RATE_SYNC' : 'PRICE_SYNC_LIVE_TOPIX',
-      category: 'Prices',
-      actor,
-      details: `${trigger}: synced ${syncResult.liveMatchedCount}/${syncResult.updatedCount} live Topix raw prices (${syncResult.rawChangedCount} changed) at +${margin}% margin`,
-      metadata: summary
-    });
-
-    return {
-      ...summary,
-      scope: scopeGameId,
-      preview: syncResult.items
-    };
-  }
-
-  // Side-effect-free live preview using Topix API rates or Smile.One Coin formula -> rawPrice column
-  const preview = [];
-  let liveMatchedCount = 0;
-  let rawChangedCount = 0;
-
-  for (const g of targetGames) {
-    if (!g || !Array.isArray(g.packages)) continue;
-    const isSmileOne = String(g.apiProvider || 'topix').trim().toLowerCase() === 'smileone';
-    const cleanId = String(g.id).trim().toLowerCase();
-    const topixKey = g.topixGameCode ? String(g.topixGameCode).trim().toLowerCase() : null;
-    const pricelist = (!isSmileOne && (fetchResult.pricelistsByGameId[cleanId] || (topixKey ? fetchResult.pricelistsByGameId[topixKey] : null))) || null;
-
-    for (const p of g.packages) {
-      const previousRaw = db.resolvePackageRawPrice(p);
-      const match = pricelist ? db.findWholesaleMatch(p, pricelist) : null;
-      const coinRate = (p.coinRate !== undefined && p.coinRate !== null && Number(p.coinRate) > 0)
-        ? db.normalizeRawRate(p.coinRate)
-        : null;
-      let rawPrice = previousRaw;
-      let rawSource = 'stored_fallback';
-      let rawChanged = false;
-
-      if (isSmileOne) {
-        if (coinRate && effectiveSmileCoinRate > 0) {
-          rawPrice = db.normalizeRawRate(effectiveSmileCoinRate * coinRate);
-          rawSource = 'smile_coin_formula';
-          rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
-          if (rawChanged) rawChangedCount++;
-        }
-      } else if (match && Number.isFinite(Number(match.rawPrice)) && Number(match.rawPrice) > 0) {
-        rawPrice = db.normalizeRawRate(match.rawPrice);
-        rawSource = 'topix_live';
-        rawChanged = Math.abs(rawPrice - previousRaw) > 0.00005;
-        liveMatchedCount++;
-        if (rawChanged) rawChangedCount++;
-      }
-
-      const currentPrice = Number(p.price) || rawPrice;
-      const currentResellerPrice = (p.resellerPrice !== undefined && p.resellerPrice !== null && Number(p.resellerPrice) > 0)
-        ? Number(p.resellerPrice)
-        : currentPrice;
-      const newPrice = db.computeRetailFromRaw(rawPrice, margin);
-      const newResellerPrice = db.computeRetailFromRaw(rawPrice, resellerMargin);
-      const profitAmount = Number((newPrice - rawPrice).toFixed(2));
-      const resellerProfitAmount = Number((newResellerPrice - rawPrice).toFixed(2));
-      const priceDiff = Number((newPrice - currentPrice).toFixed(2));
-
-      preview.push({
-        gameId: g.id,
-        gameName: g.name,
-        apiProvider: g.apiProvider || 'topix',
-        topixCode: g.topixGameCode || null,
-        packageId: p.id,
-        packageName: p.name,
-        denom: p.denom,
-        coinRate,
-        rawPrice,
-        previousRawPrice: previousRaw,
-        rawSource,
-        rawChanged,
-        basePrice: rawPrice,
-        currentPrice: Number(currentPrice.toFixed(2)),
-        currentResellerPrice: Number(currentResellerPrice.toFixed(2)),
-        profitPercent: margin,
-        resellerProfitPercent: resellerMargin,
-        newPrice,
-        newResellerPrice,
-        profitAmount,
-        resellerProfitAmount,
-        priceDiff
+  } catch (err) {
+    if (trackProgress) {
+      const finishedAt = new Date().toISOString();
+      Object.assign(priceSyncLiveProgress, {
+        running: false,
+        phase: 'error',
+        waitNote: sanitizeTopixMonitorMessage(err.message || 'Sync error'),
+        finishedAt
+      });
+      recordPriceSyncReport({
+        id: `psr_${Date.now()}`,
+        timestamp: finishedAt,
+        trigger: persist ? trigger : 'live_preview',
+        scope: scopeGameId,
+        status: 'error',
+        topixGamesFetched: 0,
+        failedCount: 1,
+        rawChangedCount: 0,
+        message: sanitizeTopixMonitorMessage(err.message || 'Sync error')
       });
     }
+    throw err;
   }
-
-  return {
-    profitPercent: margin,
-    resellerProfitPercent: resellerMargin,
-    smileCoinRate: effectiveSmileCoinRate,
-    scope: scopeGameId,
-    totalItems: preview.length,
-    liveMatchedCount,
-    rawChangedCount,
-    topixGamesFetched: fetchResult.topixFetchedCount,
-    failedCodes: fetchResult.failedCodes,
-    fetchDetails: fetchResult.fetchDetails || [],
-    failedDetails,
-    rateLimited: Boolean(fetchResult.rateLimited),
-    preview
-  };
 }
 
 let autoRateSyncTimer = null;
@@ -3182,11 +3403,22 @@ app.get('/api/admin/price-sync/settings', requireAdminAuth, async (req, res) => 
       smileCoinRate: Number(smileCoinRate),
       topixConfigured: Boolean(TOPIX_CONFIG.apiKey),
       autoSync,
-      topixMonitor: getTopixMonitorSnapshot()
+      priceSyncProgress: getPriceSyncLiveProgressSnapshot(),
+      priceSyncMonitor: getTopixMonitorSnapshot('priceSync')
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// 1A. Lightweight Price Sync Live Progress & Topix Rate-Sync Monitor (isolated from Overview live monitor)
+app.get('/api/admin/price-sync/live-status', requireAdminAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    success: true,
+    progress: getPriceSyncLiveProgressSnapshot(),
+    monitor: getTopixMonitorSnapshot('priceSync')
+  });
 });
 
 // 1B. Configure Auto Rate Update Scheduler (saves interval/margin, runs immediately on enable/save if requested or due)
@@ -3264,7 +3496,8 @@ app.post('/api/admin/price-sync/auto-config', requireAdminAuth, async (req, res)
       smileCoinRate: activeSmileCoinRate,
       syncResult: syncSummary,
       autoSync: finalAutoConfig,
-      topixMonitor: getTopixMonitorSnapshot()
+      priceSyncProgress: getPriceSyncLiveProgressSnapshot(),
+      priceSyncMonitor: getTopixMonitorSnapshot('priceSync')
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3389,7 +3622,8 @@ app.get('/api/admin/price-sync/preview', requireAdminAuth, async (req, res) => {
     res.json({
       success: true,
       ...result,
-      topixMonitor: getTopixMonitorSnapshot()
+      priceSyncProgress: getPriceSyncLiveProgressSnapshot(),
+      priceSyncMonitor: getTopixMonitorSnapshot('priceSync')
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3451,7 +3685,8 @@ app.post('/api/admin/price-sync', requireAdminAuth, async (req, res) => {
       message: msg,
       ...result,
       autoSync: await getAutoSyncConfig(),
-      topixMonitor: getTopixMonitorSnapshot()
+      priceSyncProgress: getPriceSyncLiveProgressSnapshot(),
+      priceSyncMonitor: getTopixMonitorSnapshot('priceSync')
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
