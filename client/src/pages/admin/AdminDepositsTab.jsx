@@ -55,7 +55,8 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
       (u) =>
         (u.username && u.username.toLowerCase().includes(q)) ||
         (u.id && u.id.toLowerCase().includes(q)) ||
-        (u.email && u.email.toLowerCase().includes(q))
+        (u.email && u.email.toLowerCase().includes(q)) ||
+        (u.phone && u.phone.toLowerCase().includes(q))
     );
   }, [users, userSearch]);
 
@@ -303,7 +304,7 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
               <input
                 type="text"
                 className="subpage-input"
-                placeholder="Filter by name, ID, email..."
+                placeholder="Filter by name, ID, email, phone..."
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
               />
@@ -320,7 +321,7 @@ export default function AdminDepositsTab({ onUnauthorized, onCreditApplied }) {
                 ) : (
                   filteredUsers.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.username} ({u.id}) — {Number(u.walletBalance || 0).toFixed(2)} USDT
+                      {u.username} ({u.id}){u.phone ? ` • ${u.phone}` : ''} — {Number(u.walletBalance || 0).toFixed(2)} USDT
                     </option>
                   ))
                 )}

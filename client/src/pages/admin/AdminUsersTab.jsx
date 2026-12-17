@@ -8,11 +8,19 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
   const [users, setUsers] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  const [showPhone, setShowPhone] = useState(() => {
+    try {
+      return localStorage.getItem('1topup_admin_show_phone') !== 'false';
+    } catch {
+      return true;
+    }
+  });
 
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [newUser, setNewUser] = useState({
     username: '',
     email: '',
+    phone: '',
     password: '',
     walletBalance: '0.00',
     role: 'Customer',
@@ -86,6 +94,28 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
     loadUsers();
   }, [loadUsers]);
 
+  function toggleShowPhone() {
+    setShowPhone((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('1topup_admin_show_phone', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  async function copyPhone(phone) {
+    if (!phone) return;
+    try {
+      await navigator.clipboard.writeText(phone);
+      showToast('Phone number copied!', 'pink');
+    } catch {
+      showToast('Could not copy phone number', 'error');
+    }
+  }
+
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();
     if (!q) return users;
@@ -94,6 +124,7 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
         (u.id && u.id.toLowerCase().includes(q)) ||
         (u.username && u.username.toLowerCase().includes(q)) ||
         (u.email && u.email.toLowerCase().includes(q)) ||
+        (u.phone && u.phone.toLowerCase().includes(q)) ||
         (u.role && u.role.toLowerCase().includes(q)) ||
         (u.status && u.status.toLowerCase().includes(q))
     );
@@ -117,7 +148,7 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
       if (res.success) {
         showToast(res.message || 'Customer created successfully', 'pink');
         setAddModalOpen(false);
-        setNewUser({ username: '', email: '', password: '', walletBalance: '0.00', role: 'Customer', sellingVolume: '', notes: '' });
+        setNewUser({ username: '', email: '', phone: '', password: '', walletBalance: '0.00', role: 'Customer', sellingVolume: '', notes: '' });
         loadUsers();
         onUserChanged?.();
       } else {
@@ -230,15 +261,23 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
       <div className="admin-card">
         <div className="admin-card-head">
           <h3>👥 Customers &amp; Wallets ({filtered.length})</h3>
-          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
             <input
               type="text"
               className="subpage-input"
-              style={{ width: 230, padding: '0.48rem 0.75rem', fontSize: '0.82rem' }}
-              placeholder="Search ID, username, email..."
+              style={{ width: 240, padding: '0.48rem 0.75rem', fontSize: '0.82rem' }}
+              placeholder="Search ID, username, email, phone..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+            <button
+              type="button"
+              className="action-btn-sm"
+              onClick={toggleShowPhone}
+              title={showPhone ? 'Hide customer phone column' : 'Show customer phone column'}
+            >
+              {showPhone ? '🙈 Hide Phone' : '📱 Show Phone'}
+            </button>
             <button type="button" className="neu-btn pink-btn" onClick={() => setAddModalOpen(true)}>
               ➕ Add Customer
             </button>
@@ -252,6 +291,7 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
                 <th>ID</th>
                 <th>Username</th>
                 <th>Email</th>
+                {showPhone && <th>Phone</th>}
                 <th>Wallet Balance</th>
                 <th>Status</th>
                 <th>Tier</th>
@@ -261,9 +301,9 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
             </thead>
             <tbody>
               {loading ? (
-                <TableRowsSkeleton cols={8} rows={6} />
+                <TableRowsSkeleton cols={showPhone ? 9 : 8} rows={6} />
               ) : filtered.length === 0 ? (
-                <tr><td colSpan={8} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>No customers found.</td></tr>
+                <tr><td colSpan={showPhone ? 9 : 8} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>No customers found.</td></tr>
               ) : (
                 filtered.map((u) => {
                   const isSusp = (u.status || '').toLowerCase() === 'suspended';
@@ -272,6 +312,21 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
                       <td><code className="mono" style={{ fontSize: '0.76rem' }}>{u.id}</code></td>
                       <td><strong>{u.username}</strong></td>
                       <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{u.email || '—'}</td>
+                      {showPhone && (
+                        <td style={{ fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
+                          {u.phone ? (
+                            <span
+                              className="copy-chip"
+                              title="Click to copy phone number"
+                              onClick={() => copyPhone(u.phone)}
+                            >
+                              {u.phone}
+                            </span>
+                          ) : (
+                            <span style={{ color: 'var(--text-muted)' }}>—</span>
+                          )}
+                        </td>
+                      )}
                       <td><strong>{Number(u.walletBalance || 0).toFixed(2)} USDT</strong></td>
                       <td>
                         <span className={`status-badge ${isSusp ? 'status-Cancelled' : ''}`}>{u.status || 'Active'}</span>
@@ -428,6 +483,10 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
                 <input type="email" className="subpage-input" value={newUser.email} onChange={(e) => setNewUser({ ...newUser, email: e.target.value })} required />
               </div>
               <div>
+                <label>Phone Number (Optional)</label>
+                <input type="tel" className="subpage-input" placeholder="e.g. +919876543210" value={newUser.phone} onChange={(e) => setNewUser({ ...newUser, phone: e.target.value })} />
+              </div>
+              <div>
                 <label>Password (6+ chars)</label>
                 <input type="password" className="subpage-input" minLength={6} value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} required />
               </div>
@@ -511,6 +570,11 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
               Wallet: <strong>{Number(historyData.user.walletBalance || 0).toFixed(2)} USDT</strong> • Orders:{' '}
               <strong>{historyData.stats?.orderCount || 0}</strong> • Spent:{' '}
               <strong>{Number(historyData.stats?.totalSpent || 0).toFixed(2)} USDT</strong>
+              {showPhone && (
+                <>
+                  {' '}• Phone: <strong>{historyData.user.phone || 'Not provided'}</strong>
+                </>
+              )}
             </p>
             <div className="admin-table-wrap" style={{ maxHeight: 340, overflowY: 'auto' }}>
               <table className="admin-table">

@@ -1992,6 +1992,7 @@ class DatabaseManager {
     this.requirePrimaryDb();
     const cleanUsername = String(userData.username || '').trim();
     const cleanEmail = String(userData.email || '').trim().toLowerCase();
+    const cleanPhone = validateAndNormalizePhone(userData.phone, { required: false });
     const rawPassword = String(userData.password || '');
 
     if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 32) {
@@ -2009,6 +2010,12 @@ class DatabaseManager {
     if (existingEmail || existingName) {
       throw new Error('Username or email is already registered');
     }
+    if (cleanPhone) {
+      const existingPhone = await this.getUserByPhone(cleanPhone);
+      if (existingPhone) {
+        throw new Error('This phone number is already registered to another account');
+      }
+    }
 
     const requestedRole = String(userData.role || 'Customer').trim() || 'Customer';
     const initialVolume = Number(userData.sellingVolume || 0);
@@ -2023,6 +2030,7 @@ class DatabaseManager {
       id,
       username: cleanUsername,
       email: cleanEmail,
+      phone: cleanPhone,
       passwordHash: hash,
       passwordSalt: salt,
       walletBalance: bal,

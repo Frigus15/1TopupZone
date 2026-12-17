@@ -1237,6 +1237,7 @@ app.get('/api/admin/orders/:orderId/details', requireAdminAuth, async (req, res)
         id: user ? user.id : order.userId,
         username: user ? user.username : 'Customer',
         email: user ? user.email : '',
+        phone: user ? (user.phone || '') : '',
         walletBalance: user ? user.walletBalance : 0,
         ...userStats
       }
@@ -1511,8 +1512,8 @@ app.get('/api/admin/users', requireAdminAuth, async (req, res) => {
 // 8B. Admin Create New Customer Account (with real login password)
 app.post('/api/admin/users', requireAdminAuth, async (req, res) => {
   try {
-    const { username, email, password, walletBalance, role, sellingVolume, notes } = req.body;
-    const created = await db.createUser({ username, email, password, walletBalance, role, sellingVolume, notes });
+    const { username, email, phone, password, walletBalance, role, sellingVolume, notes } = req.body;
+    const created = await db.createUser({ username, email, phone, password, walletBalance, role, sellingVolume, notes });
     res.json({ success: true, message: `Customer "${created.username}" created successfully`, user: created });
   } catch (e) {
     res.status(400).json({ success: false, error: e.message });

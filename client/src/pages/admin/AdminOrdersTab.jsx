@@ -420,6 +420,13 @@ export default function AdminOrdersTab({
                 <div><strong>{Number(inspectedOrder.amount).toFixed(2)} USDT</strong></div>
                 <div style={{ fontSize: '0.82rem' }}>Ref: <code className="mono">{inspectedOrder.reference || '-'}</code></div>
                 <div style={{ fontSize: '0.82rem' }}>Customer: {inspectedUser?.username || 'Member'} ({inspectedUser?.id || inspectedOrder.userId})</div>
+                {(inspectedUser?.email || inspectedUser?.phone) && (
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    {inspectedUser?.phone ? `Phone: ${inspectedUser.phone}` : ''}
+                    {inspectedUser?.phone && inspectedUser?.email ? ' • ' : ''}
+                    {inspectedUser?.email || ''}
+                  </div>
+                )}
               </div>
             </div>
 
