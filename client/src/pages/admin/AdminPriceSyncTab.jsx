@@ -46,6 +46,7 @@ export default function AdminPriceSyncTab({
   const [priceSyncMonitor, setPriceSyncMonitor] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
   const [fetchDetails, setFetchDetails] = useState([]);
+  const [unsuccessfulGames, setUnsuccessfulGames] = useState([]);
   const [showSyncDetails, setShowSyncDetails] = useState(false);
 
   useEffect(() => {
@@ -71,19 +72,21 @@ export default function AdminPriceSyncTab({
           if (res.priceSyncMonitor) setPriceSyncMonitor(res.priceSyncMonitor);
           if (res.priceSyncProgress) setSyncProgress(res.priceSyncProgress);
           if (live && Array.isArray(res.fetchDetails)) setFetchDetails(res.fetchDetails);
+          if (live && Array.isArray(res.unsuccessfulGames)) setUnsuccessfulGames(res.unsuccessfulGames);
           setPreviewItems(res.preview);
           setPreviewMetaNote(
             live
               ? `${res.liveMatchedCount || 0} matched live (${res.rawChangedCount || 0} raw changes) • Customer +${m}% / Reseller +${Number.isFinite(rm) && rm >= 0 ? rm : m}%`
               : `Previewing ${res.preview.length} item(s) at Customer +${m}% / Reseller +${Number.isFinite(rm) && rm >= 0 ? rm : m}%${Number(sr) > 0 ? ` • 1 SC = ${sr} USDT` : ''}`
           );
-          if (live && ((res.failedDetails && res.failedDetails.length > 0) || res.rateLimited)) {
-            const first = (res.failedDetails || [])[0];
+          const issues = res.unsuccessfulGames || res.failedDetails || [];
+          if (live && (issues.length > 0 || res.rateLimited)) {
+            const first = issues[0];
             setAlertBox({
               ok: false,
-              title: res.rateLimited ? 'Topix Rate Limit Detected During Fetch' : 'Some Topix Games Failed to Fetch',
+              title: res.rateLimited ? 'Topix Rate Limit Detected During Fetch' : `${issues.length} Game(s) Did Not Sync Fully`,
               text: first
-                ? `${first.code}: ${first.message}${res.failedDetails.length > 1 ? ` (+${res.failedDetails.length - 1} more failed)` : ''}`
+                ? `${first.gameName || first.code}: ${first.message}${issues.length > 1 ? ` (+${issues.length - 1} more)` : ''}`
                 : `${(res.failedCodes || []).join(', ')} failed`,
             });
           } else if (live) {
@@ -139,6 +142,9 @@ export default function AdminPriceSyncTab({
           if (Array.isArray(settingsRes.autoSync.lastSummary?.fetchDetails)) {
             setFetchDetails(settingsRes.autoSync.lastSummary.fetchDetails);
           }
+          if (Array.isArray(settingsRes.autoSync.lastSummary?.unsuccessfulGames)) {
+            setUnsuccessfulGames(settingsRes.autoSync.lastSummary.unsuccessfulGames);
+          }
           lastRunRef.current = settingsRes.autoSync.lastRunAt || null;
         }
         if (settingsRes.priceSyncMonitor) {
@@ -146,6 +152,9 @@ export default function AdminPriceSyncTab({
         }
         if (settingsRes.priceSyncProgress) {
           setSyncProgress(settingsRes.priceSyncProgress);
+          if (Array.isArray(settingsRes.priceSyncProgress.unsuccessfulGames) && settingsRes.priceSyncProgress.unsuccessfulGames.length > 0) {
+            setUnsuccessfulGames(settingsRes.priceSyncProgress.unsuccessfulGames);
+          }
         }
       }
 
@@ -180,6 +189,9 @@ export default function AdminPriceSyncTab({
           if (Array.isArray(res.progress.fetchDetails) && res.progress.fetchDetails.length > 0) {
             setFetchDetails(res.progress.fetchDetails);
           }
+          if (!res.progress.running && Array.isArray(res.progress.unsuccessfulGames)) {
+            setUnsuccessfulGames(res.progress.unsuccessfulGames);
+          }
         }
       }
     } catch {
@@ -200,6 +212,9 @@ export default function AdminPriceSyncTab({
           setAutoSyncMeta(res.autoSync);
           if (Array.isArray(res.autoSync.lastSummary?.fetchDetails)) {
             setFetchDetails(res.autoSync.lastSummary.fetchDetails);
+          }
+          if (Array.isArray(res.autoSync.lastSummary?.unsuccessfulGames)) {
+            setUnsuccessfulGames(res.autoSync.lastSummary.unsuccessfulGames);
           }
           if (changed) loadPreview({ live: false });
         }
@@ -251,19 +266,23 @@ export default function AdminPriceSyncTab({
         if (Array.isArray(res.syncResult?.fetchDetails)) {
           setFetchDetails(res.syncResult.fetchDetails);
         }
+        if (Array.isArray(res.syncResult?.unsuccessfulGames)) {
+          setUnsuccessfulGames(res.syncResult.unsuccessfulGames);
+        }
         if (res.syncResult?.preview) {
           setPreviewItems(res.syncResult.preview);
           setPreviewMetaNote(
             `${res.syncResult.liveMatchedCount || 0} matched live (${res.syncResult.rawChangedCount || 0} raw changes) • Calculated from Raw Price`
           );
         }
-        if (res.syncResult?.failedDetails?.length > 0 || res.syncResult?.rateLimited) {
-          const first = (res.syncResult.failedDetails || [])[0];
+        const issues = res.syncResult?.unsuccessfulGames || res.syncResult?.failedDetails || [];
+        if (issues.length > 0 || res.syncResult?.rateLimited) {
+          const first = issues[0];
           setAlertBox({
             ok: false,
-            title: res.syncResult.rateLimited ? 'Auto-Sync Hit Topix Rate Limit' : 'Auto-Sync Had Topix Errors',
+            title: res.syncResult.rateLimited ? 'Auto-Sync Hit Topix Rate Limit' : `${issues.length} Game(s) Did Not Sync Fully`,
             text: first
-              ? `${first.code}: ${first.message}`
+              ? `${first.gameName || first.code}: ${first.message}`
               : (res.autoSync?.lastError || 'Some Topix calls failed'),
           });
         }
@@ -389,9 +408,11 @@ export default function AdminPriceSyncTab({
         if (res.priceSyncMonitor) setPriceSyncMonitor(res.priceSyncMonitor);
         if (res.priceSyncProgress) setSyncProgress(res.priceSyncProgress);
         if (Array.isArray(res.fetchDetails)) setFetchDetails(res.fetchDetails);
-        const hasFailures = Boolean(res.rateLimited || (res.failedDetails && res.failedDetails.length > 0));
+        if (Array.isArray(res.unsuccessfulGames)) setUnsuccessfulGames(res.unsuccessfulGames);
+        const issues = res.unsuccessfulGames || res.failedDetails || [];
+        const hasFailures = Boolean(res.rateLimited || issues.length > 0);
         showToast(
-          hasFailures ? 'Sync finished with Topix rate-limit/errors (see diagnostics below)' : res.message,
+          hasFailures ? `${issues.length || 'Some'} game(s) did not sync fully (see list below)` : res.message,
           hasFailures ? 'error' : 'pink'
         );
         if (!rawOnly) {
@@ -403,14 +424,14 @@ export default function AdminPriceSyncTab({
           lastRunRef.current = res.autoSync.lastRunAt || null;
           setAutoSyncMeta(res.autoSync);
         }
-        const firstFail = (res.failedDetails || [])[0];
+        const firstFail = issues[0];
         setAlertBox({
           ok: !hasFailures,
           title: hasFailures
-            ? (res.rateLimited ? 'Sync Hit Topix Rate Limit (429)' : 'Sync Completed With Topix Failures')
+            ? (res.rateLimited ? 'Sync Hit Topix Rate Limit (429)' : `${issues.length} Game(s) Did Not Sync Fully`)
             : (rawOnly ? 'Raw Prices Updated!' : 'Customer & Reseller Rates Synced!'),
           text: hasFailures && firstFail
-            ? `${res.topixGamesFetched || 0} fetched, ${res.failedDetails.length} failed — ${firstFail.code}: ${firstFail.message}`
+            ? `${res.topixGamesFetched || 0} fetched, ${issues.length} unsuccessful — ${firstFail.gameName || firstFail.code}: ${firstFail.message}`
             : `${res.message} (${res.liveMatchedCount || 0} live Topix, ${res.rawChangedCount || 0} raw changes)`,
         });
         if (Array.isArray(res.preview)) {
@@ -634,22 +655,78 @@ export default function AdminPriceSyncTab({
           </div>
         )}
 
-        {/* Always surface any failed/rate-limited games inline in 1 compact bar even when full table is collapsed */}
+        {/* Always show EVERY game that did not get full sync success */}
         {(() => {
-          const failedOnly = fetchDetails.filter((d) => d.status !== 'ok');
-          if (!showSyncDetails && failedOnly.length > 0) {
-            return (
-              <div style={{ fontSize: '0.74rem', color: '#991B1B', marginBottom: '0.45rem' }}>
-                <strong>Failed ({failedOnly.length}):</strong>{' '}
-                {failedOnly.map((f) => `${f.code} (${f.message})`).join(' • ')}
+          const liveFailedFetch = fetchDetails.filter((d) => d.status !== 'ok');
+          const nonSuccessList = (!syncProgress?.running && unsuccessfulGames.length > 0)
+            ? unsuccessfulGames
+            : liveFailedFetch;
+          if (nonSuccessList.length === 0) return null;
+          return (
+            <div style={{ marginBottom: '0.5rem' }}>
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#991B1B', marginBottom: 4 }}>
+                ❌ Games Not Synced / Failed ({nonSuccessList.length}):
               </div>
-            );
-          }
-          return null;
+              <div className="admin-table-wrap" style={{ border: '1px solid rgba(220, 38, 38, 0.22)', borderRadius: 8 }}>
+                <table className="admin-table" style={{ fontSize: '0.73rem' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ padding: '0.3rem 0.5rem' }}>Game</th>
+                      <th style={{ padding: '0.3rem 0.5rem' }}>Code</th>
+                      <th style={{ padding: '0.3rem 0.5rem' }}>Issue</th>
+                      <th style={{ padding: '0.3rem 0.5rem' }}>HTTP</th>
+                      <th style={{ padding: '0.3rem 0.5rem' }}>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {nonSuccessList.map((g, idx) => {
+                      const isRl = g.status === 'rate_limited' || g.rateLimited;
+                      const isPartial = g.status === 'partial_match';
+                      const badgeLabel = isRl
+                        ? '429 LIMIT'
+                        : isPartial
+                        ? 'PARTIAL'
+                        : g.status === 'no_match'
+                        ? 'NO MATCH'
+                        : g.status === 'no_packages'
+                        ? 'NO PACKS'
+                        : 'FAILED';
+                      return (
+                        <tr key={`${g.gameId || g.code}_${idx}`}>
+                          <td style={{ padding: '0.26rem 0.5rem', fontWeight: 600 }}>{g.gameName || g.code}</td>
+                          <td style={{ padding: '0.26rem 0.5rem' }}><code className="mono">{g.code}</code></td>
+                          <td style={{ padding: '0.26rem 0.5rem' }}>
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                padding: '0.08rem 0.36rem',
+                                borderRadius: 5,
+                                fontSize: '0.66rem',
+                                fontWeight: 800,
+                                background: isRl || isPartial ? 'rgba(217, 119, 6, 0.16)' : 'rgba(220, 38, 38, 0.14)',
+                                color: isRl || isPartial ? '#92400E' : '#991B1B',
+                              }}
+                            >
+                              {badgeLabel}
+                            </span>
+                          </td>
+                          <td className="mono" style={{ padding: '0.26rem 0.5rem' }}>{g.httpStatus ?? g.apiCode ?? '—'}</td>
+                          <td style={{ padding: '0.26rem 0.5rem', color: isRl || isPartial ? '#92400E' : '#991B1B' }}>
+                            {g.message || 'Sync did not succeed'}
+                            {g.retryAfterSec ? ` (${g.retryAfterSec}s)` : ''}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
         })()}
 
         {showSyncDetails && fetchDetails.length > 0 && (
-          <div className="admin-table-wrap" style={{ maxHeight: 190, overflowY: 'auto', marginBottom: '0.5rem' }}>
+          <div className="admin-table-wrap" style={{ marginBottom: '0.5rem' }}>
             <table className="admin-table" style={{ fontSize: '0.74rem' }}>
               <thead>
                 <tr>
@@ -700,7 +777,7 @@ export default function AdminPriceSyncTab({
 
         {(priceSyncMonitor?.recentCalls || []).length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: '0.73rem', color: 'var(--text-muted)' }}>
-            {(priceSyncMonitor.recentCalls || []).slice(0, 3).map((c) => (
+            {(priceSyncMonitor.recentCalls || []).map((c) => (
               <div
                 key={c.id}
                 style={{
@@ -725,7 +802,7 @@ export default function AdminPriceSyncTab({
           </div>
         ) : (
           <p style={{ color: 'var(--text-muted)', fontSize: '0.76rem', margin: 0 }}>
-            Live syncing game, % completed, and latest 3 Topix Price Sync responses appear here when syncing.
+            Live syncing game, % completed, all failed games, and Topix Price Sync responses appear here when syncing.
           </p>
         )}
       </div>
