@@ -3,6 +3,28 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+/**
+ * Escapes RegExp metacharacters so user-provided strings match literally.
+ */
+function escapeRegex(value) {
+  return String(value ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Normalizes and sanitizes plain-text form fields by rejecting non-primitives,
+ * stripping control characters and angle brackets, and enforcing a length cap.
+ */
+function sanitizeText(value, { maxLen = 200, allowNewlines = false } = {}) {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'object') return '';
+  let str = String(value);
+  str = allowNewlines
+    ? str.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    : str.replace(/[\u0000-\u001F\u007F]/g, ' ');
+  str = str.replace(/[<>]/g, '').trim();
+  return maxLen > 0 ? str.slice(0, maxLen) : str;
+}
+
 function hashSecret(secret, existingSalt = null) {
   const salt = existingSalt || crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(String(secret), salt, 64).toString('hex');
@@ -536,16 +558,17 @@ class DatabaseManager {
   }
 
   async getUserByEmailOrUsername(identifier) {
-    if (!identifier) return null;
-    const raw = String(identifier).trim();
+    if (!identifier || typeof identifier !== 'string') return null;
+    const raw = sanitizeText(identifier, { maxLen: 120 });
+    if (!raw) return null;
     const clean = raw.toLowerCase();
     const phoneStripped = raw.replace(/[\s\-().]/g, '');
     const looksLikePhone = /^\+?\d{7,15}$/.test(phoneStripped);
     if (this.isMongoConnected) {
       try {
         const ors = [
-          { email: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-          { username: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+          { email: new RegExp(`^${escapeRegex(clean)}$`, 'i') },
+          { username: new RegExp(`^${escapeRegex(clean)}$`, 'i') }
         ];
         if (looksLikePhone) {
           ors.push({ phone: phoneStripped });
@@ -584,11 +607,14 @@ class DatabaseManager {
 
   async registerCustomer({ username, fullName, email, phone, password, skipPhone = false }) {
     this.requirePrimaryDb();
-    const cleanUsername = String(username || '').trim();
-    const cleanFullName = String(fullName || '').trim() || cleanUsername;
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 32) {
-      throw new Error('Username must be 3 to 32 characters');
+    if (typeof username !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
+      throw new Error('Invalid registration payload');
+    }
+    const cleanUsername = sanitizeText(username, { maxLen: 32 });
+    const cleanFullName = sanitizeText(fullName, { maxLen: 80 }) || cleanUsername;
+    const cleanEmail = sanitizeText(email, { maxLen: 120 }).toLowerCase();
+    if (!cleanUsername || cleanUsername.length < 3 || cleanUsername.length > 32 || !/^[a-zA-Z0-9_.-]+$/.test(cleanUsername)) {
+      throw new Error('Username must be 3 to 32 letters, numbers, underscores, dots, or hyphens');
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       throw new Error('Please enter a valid email address');
@@ -651,6 +677,9 @@ class DatabaseManager {
 
   async authenticateCustomer(identifier, password) {
     this.requirePrimaryDb();
+    if (typeof identifier !== 'string' || typeof password !== 'string') {
+      return { success: false, error: 'Invalid username/email or password' };
+    }
     const user = await this.getUserByEmailOrUsername(identifier);
     if (!user) return { success: false, error: 'Invalid username/email or password' };
     if ((user.status || '').toLowerCase() === 'suspended') {
@@ -970,9 +999,9 @@ class DatabaseManager {
       packageTitle: order.packageTitle,
       amount: parseFloat(Number(order.amount).toFixed(2)),
       currency: order.currency || 'USDT',
-      playerId: order.playerId,
-      zoneId: order.zoneId || null,
-      ign: order.ign || null,
+      playerId: sanitizeText(order.playerId, { maxLen: 80 }),
+      zoneId: order.zoneId ? sanitizeText(order.zoneId, { maxLen: 64 }) : null,
+      ign: order.ign ? sanitizeText(order.ign, { maxLen: 80 }) : null,
       paymentMethod: order.paymentMethod || '1Topupzone USDT Wallet',
       status: order.status || 'Processing',
       topixStatus: order.topixStatus || 'pending',
@@ -1007,12 +1036,13 @@ class DatabaseManager {
   }
 
   async getOrder(queryId) {
-    if (!queryId) return null;
-    const q = queryId.trim();
+    if (!queryId || typeof queryId !== 'string') return null;
+    const q = sanitizeText(queryId, { maxLen: 120 });
+    if (!q) return null;
 
     if (this.isMongoConnected) {
       try {
-        const regex = new RegExp(`^${q}$`, 'i');
+        const regex = new RegExp(`^${escapeRegex(q)}$`, 'i');
         const o = await Order.findOne({
           $or: [
             { orderId: regex },
@@ -1056,11 +1086,11 @@ class DatabaseManager {
           query.userId = userId;
         }
         if (status && status !== 'all') {
-          const safeStatus = String(status).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const safeStatus = escapeRegex(String(status));
           query.status = new RegExp(`^${safeStatus}$`, 'i');
         }
         if (search) {
-          const safeSearch = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const safeSearch = escapeRegex(sanitizeText(search, { maxLen: 100 }));
           const sRegex = new RegExp(safeSearch, 'i');
           query.$or = [
             { orderId: sRegex },
@@ -2611,7 +2641,13 @@ class DatabaseManager {
   }
 
   async validateCoupon(code, orderAmount = 0) {
-    const cleanCode = String(code || '').trim().toUpperCase();
+    if (typeof code !== 'string') {
+      return { valid: false, error: 'Invalid promotional code format' };
+    }
+    const cleanCode = sanitizeText(code, { maxLen: 40 }).toUpperCase();
+    if (!cleanCode) {
+      return { valid: false, error: 'Invalid or expired promotional code' };
+    }
     let coupon = null;
     if (this.isMongoConnected) {
       try {
@@ -3240,17 +3276,17 @@ class DatabaseManager {
 
   // ==================== SUPPORT TICKETS & CONTACT MESSAGES ====================
   async createTicket({ userId = null, name = '', email = '', subject, category = 'General Inquiry', message }) {
-    const cleanSubject = String(subject || '').trim();
-    const cleanMsg = String(message || '').trim();
+    const cleanSubject = sanitizeText(subject, { maxLen: 140 });
+    const cleanMsg = sanitizeText(message, { maxLen: 2000, allowNewlines: true });
     if (!cleanSubject || !cleanMsg) throw new Error('Subject and message are required');
 
     const ticket = {
       id: `TKT-${Math.floor(10000 + Math.random() * 90000)}`,
       userId,
-      name: String(name || '').trim(),
-      email: String(email || '').trim(),
+      name: sanitizeText(name, { maxLen: 80 }),
+      email: sanitizeText(email, { maxLen: 120 }).toLowerCase(),
       subject: cleanSubject,
-      category: String(category || 'General Inquiry').trim(),
+      category: sanitizeText(category || 'General Inquiry', { maxLen: 60 }) || 'General Inquiry',
       message: cleanMsg,
       status: 'Open',
       adminReply: '',
@@ -3336,7 +3372,7 @@ class DatabaseManager {
     const doc = {
       id: `KEY-${crypto.randomBytes(5).toString('hex').toUpperCase()}`,
       userId,
-      label: String(label || 'Default API Key').trim().slice(0, 60) || 'Default API Key',
+      label: sanitizeText(label || 'Default API Key', { maxLen: 60 }) || 'Default API Key',
       keyHash,
       keyPrefix,
       rawKey,
@@ -3398,7 +3434,7 @@ class DatabaseManager {
     let newRawKey = null;
 
     if (patch.label !== undefined) {
-      updates.label = String(patch.label || 'API Key').trim().slice(0, 60) || 'API Key';
+      updates.label = sanitizeText(patch.label || 'API Key', { maxLen: 60 }) || 'API Key';
     }
     if (patch.isActive !== undefined) {
       updates.isActive = Boolean(patch.isActive);
@@ -3614,5 +3650,7 @@ db.computeRetailFromRaw = computeRetailFromRaw;
 db.resolvePackageRawPrice = resolvePackageRawPrice;
 db.hashSecret = hashSecret;
 db.verifySecret = verifySecret;
+db.escapeRegex = escapeRegex;
+db.sanitizeText = sanitizeText;
 
 module.exports = db;

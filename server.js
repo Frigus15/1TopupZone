@@ -480,14 +480,21 @@ async function callTopixWithRetry(fn, { retries = 1, retryDelayMs = 2500, respec
 }
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-// Security Headers Middleware
+// Security Headers Middleware (including strict CSP against XSS & clickjacking)
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+  );
   const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
   if (IS_PRODUCTION && (req.secure || forwardedProto === 'https')) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -538,18 +545,47 @@ function isAllowedCorsOrigin(req, origin) {
 app.use(cors((req, callback) => {
   const origin = req.get('origin');
   if (isAllowedCorsOrigin(req, origin)) {
-    return callback(null, { origin: true, credentials: true });
+    return callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-API-Key',
+        'X-Customer-Token',
+        'X-Admin-Token',
+        'X-Admin-Requested-With',
+        'X-Cron-Secret'
+      ],
+      maxAge: 600
+    });
   }
   return callback(null, { origin: false });
 }));
 
-// Lightweight Sliding-Window Rate Limiter (Zero external dependencies)
+// Lightweight Sliding-Window Rate Limiter (Zero external dependencies, auto-pruning)
 const rateBuckets = new Map();
+function pruneExpiredRateBuckets(now = Date.now()) {
+  if (rateBuckets.size <= 1500) return;
+  for (const [k, b] of rateBuckets.entries()) {
+    if (!b || now > b.resetAt) rateBuckets.delete(k);
+  }
+}
+const ratePruneTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [k, b] of rateBuckets.entries()) {
+    if (!b || now > b.resetAt) rateBuckets.delete(k);
+  }
+}, 5 * 60 * 1000);
+if (typeof ratePruneTimer.unref === 'function') ratePruneTimer.unref();
+
 function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 30, keyPrefix = 'rl' } = {}) {
   return (req, res, next) => {
     const ip = req.ip || req.socket?.remoteAddress || 'unknown';
     const key = `${keyPrefix}:${ip}`;
     const now = Date.now();
+    pruneExpiredRateBuckets(now);
     let bucket = rateBuckets.get(key);
     if (!bucket || now > bucket.resetAt) {
       bucket = { count: 0, resetAt: now + windowMs };
@@ -569,11 +605,34 @@ function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 30, keyPrefix = 'r
 const adminLoginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, keyPrefix: 'adm_login' });
 const customerAuthLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 25, keyPrefix: 'cust_auth' });
 const checkoutLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, keyPrefix: 'checkout' });
+const couponLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 20, keyPrefix: 'coupon' });
+const orderTrackLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 40, keyPrefix: 'order_track' });
+const apiKeyManageLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 25, keyPrefix: 'api_key_mgr' });
+const globalApiLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 300, keyPrefix: 'api_global' });
 const cryptoDepositLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: 'crypto_dep' });
 const cryptoIntentCreateLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 6, keyPrefix: 'crypto_intent' });
 const cryptoStatusLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 80, keyPrefix: 'crypto_status' });
 const apiV1Limiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, keyPrefix: 'api_v1' });
 const lastManualBep20CheckByUser = new Map();
+
+function publicErrorMessage(err, fallback = 'Internal server error') {
+  if (IS_PRODUCTION) return fallback;
+  return (err && err.message) ? err.message : fallback;
+}
+
+function hasUnsafeObjectKeys(obj, depth = 0) {
+  if (depth > 8 || obj === null || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) {
+    return obj.some(item => hasUnsafeObjectKeys(item, depth + 1));
+  }
+  for (const key of Object.keys(obj)) {
+    if (key.startsWith('$') || key.includes('.') || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return true;
+    }
+    if (hasUnsafeObjectKeys(obj[key], depth + 1)) return true;
+  }
+  return false;
+}
 
 // Ensure MongoDB connection finishes before handling API/Webhook traffic (critical for serverless cold starts)
 let lastAutoSyncDueCheckAt = 0;
@@ -727,48 +786,60 @@ app.post('/webhook/topix', express.raw({ type: 'application/json' }), async (req
   }
 });
 
-// Standard JSON body parsing for remaining endpoints
+// Standard JSON body parsing + global baseline API rate limit + NoSQL/prototype-pollution key guard
 app.use(express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+app.use('/api', globalApiLimiter, (req, res, next) => {
+  if (hasUnsafeObjectKeys(req.body) || hasUnsafeObjectKeys(req.query)) {
+    return res.status(400).json({ success: false, error: 'Invalid characters in request payload' });
+  }
+  next();
+});
 
 const CLIENT_DIST_DIR = path.join(__dirname, 'client', 'dist');
 const CLIENT_INDEX_HTML = path.join(CLIENT_DIST_DIR, 'index.html');
 const HAS_CLIENT_BUILD = () => fs.existsSync(CLIENT_INDEX_HTML);
 
-// Protect Admin Panel route when ADMIN_EMAIL is configured in .env
+// Protect Admin Panel route: strictly requires active storefront login matching ADMIN_EMAIL in .env; returns 404 otherwise
 app.get(['/admin.html', '/admin', '/admin/*'], async (req, res) => {
-  const adminEntry = HAS_CLIENT_BUILD() ? CLIENT_INDEX_HTML : path.join(__dirname, 'public', 'admin.html');
   const allowed = getAllowedAdminEmails();
-  if (allowed.size === 0) {
-    return res.sendFile(adminEntry);
+  if (allowed.size > 0) {
+    try {
+      await db.ensureReady();
+      const auth = await getCustomerFromRequest(req);
+      if (auth && (auth.user.status || '').toLowerCase() !== 'suspended' && isAuthorizedAdminEmail(auth.user.email)) {
+        if (!HAS_CLIENT_BUILD()) {
+          return res.status(503).send('Frontend build not found. Run npm run build first.');
+        }
+        return res.sendFile(CLIENT_INDEX_HTML);
+      }
+    } catch (e) {}
   }
 
-  try {
-    await db.ensureReady();
-    const auth = await getCustomerFromRequest(req);
-    if (auth && (auth.user.status || '').toLowerCase() !== 'suspended' && isAuthorizedAdminEmail(auth.user.email)) {
-      return res.sendFile(adminEntry);
-    }
-  } catch (e) {}
-
-  return res.status(403).send(`<!DOCTYPE html>
+  return res.status(404).send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Access Restricted | 1Topupzone</title>
-  <link rel="stylesheet" href="/style.css" />
+  <title>404 • Page Not Found | 1TopupZone</title>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1.5rem; background: #eaecf0; color: #18181b; font-family: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif; }
+    .card { max-width: 460px; width: 100%; text-align: center; padding: 2.25rem 1.75rem; background: #f2f3f6; border-radius: 24px; border: 1px solid rgba(255,255,255,0.85); box-shadow: 10px 10px 22px #cfd4dc, -8px -8px 20px #ffffff; }
+    .badge { display: inline-block; padding: 0.35rem 0.85rem; border-radius: 9999px; font-size: 0.78rem; font-weight: 700; background: rgba(24,24,27,0.08); color: #3f3f46; margin-bottom: 0.75rem; }
+    .code { font-size: 3.4rem; font-weight: 800; line-height: 1; margin-bottom: 0.4rem; color: #18181b; }
+    h1 { margin: 0 0 0.5rem; font-size: 1.35rem; font-weight: 700; }
+    p { margin: 0 0 1.35rem; font-size: 0.88rem; color: #52525b; line-height: 1.55; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; height: 42px; padding: 0 1.35rem; border-radius: 9999px; background: linear-gradient(145deg, #27282c, #16171a); color: #ffffff; text-decoration: none; font-size: 0.88rem; font-weight: 700; box-shadow: 5px 5px 12px #cfd4dc, -4px -4px 10px #ffffff; }
+  </style>
 </head>
-<body style="display:flex; min-height:100vh; align-items:center; justify-content:center; padding:1.5rem;">
-  <div class="page-card" style="max-width:440px; width:100%; text-align:center; padding:2rem;">
-    <div style="font-size:2.4rem; margin-bottom:0.5rem;">🛡️</div>
-    <h1 style="margin:0 0 0.5rem; font-size:1.35rem; color:var(--forest-green);">Admin Access Restricted</h1>
-    <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:1.25rem;">
-      This Admin Panel is restricted to the authorized administrator email. Sign in with the admin account on the storefront first.
-    </p>
-    <a href="/?login=1&next=admin" class="neu-btn pink-btn" style="display:inline-block; text-decoration:none; padding:0.75rem 1.4rem; font-weight:800;">
-      Sign In as Admin &rarr;
-    </a>
+<body>
+  <div class="card">
+    <span class="badge">404 • Not Found</span>
+    <div class="code">404</div>
+    <h1>Page Not Found</h1>
+    <p>The page or product you are looking for does not exist, may have been moved, or is no longer active.</p>
+    <a href="/" class="btn">Back to Storefront</a>
   </div>
 </body>
 </html>`);
@@ -777,7 +848,12 @@ app.get(['/admin.html', '/admin', '/admin/*'], async (req, res) => {
 if (fs.existsSync(CLIENT_DIST_DIR)) {
   app.use(express.static(CLIENT_DIST_DIR));
 }
-app.use(express.static(path.join(__dirname, 'public')));
+app.use((req, res, next) => {
+  if (HAS_CLIENT_BUILD() && /\.html$/i.test(req.path) && !/^\/admin/i.test(req.path)) {
+    return res.sendFile(CLIENT_INDEX_HTML);
+  }
+  next();
+});
 
 // ==================== CUSTOMER AUTHENTICATION MIDDLEWARE ====================
 async function getCustomerFromRequest(req) {
@@ -856,9 +932,23 @@ async function requireApiKeyAuth(req, res, next) {
 // ==================== ADMIN AUTHENTICATION MIDDLEWARE ====================
 async function requireAdminAuth(req, res, next) {
   const allowed = getAllowedAdminEmails();
+  if (allowed.size === 0) {
+    return res.status(403).json({ success: false, error: 'Forbidden: ADMIN_EMAIL is not configured on this server' });
+  }
+
+  const custAuth = await getCustomerFromRequest(req);
+  if (!custAuth) {
+    return res.status(401).json({ success: false, error: 'Unauthorized: Sign in with your administrator account first' });
+  }
+  if ((custAuth.user.status || '').toLowerCase() === 'suspended') {
+    return res.status(403).json({ success: false, error: 'Your account is suspended' });
+  }
+  if (!isAuthorizedAdminEmail(custAuth.user.email)) {
+    return res.status(403).json({ success: false, error: 'Forbidden: Admin access is restricted to the authorized email' });
+  }
+
   const authHeader = req.get('Authorization') || req.get('x-admin-token');
   let token = null;
-
   if (authHeader && authHeader.startsWith('Bearer ')) {
     token = authHeader.substring(7).trim();
   } else if (authHeader) {
@@ -867,83 +957,56 @@ async function requireAdminAuth(req, res, next) {
 
   if (token) {
     const validSession = await db.getAdminSession(token);
-    if (validSession) {
-      if (allowed.size === 0 || isAuthorizedAdminEmail(validSession.email)) {
-        req.admin = validSession;
-        return next();
-      }
-      return res.status(403).json({ success: false, error: 'Forbidden: This email is not authorized for Admin access' });
-    }
-  }
-
-  // Allow authenticated storefront session ONLY if ADMIN_EMAIL matches
-  if (allowed.size > 0) {
-    const custAuth = await getCustomerFromRequest(req);
-    if (custAuth) {
-      if ((custAuth.user.status || '').toLowerCase() === 'suspended') {
-        return res.status(403).json({ success: false, error: 'Your account is suspended' });
-      }
-      if (!isAuthorizedAdminEmail(custAuth.user.email)) {
-        return res.status(403).json({ success: false, error: 'Forbidden: Admin access is restricted to the authorized email' });
-      }
-      const isSafeMethod = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
-      if (!isSafeMethod && !token && req.get('X-Admin-Requested-With') !== '1Topupzone-Admin') {
-        return res.status(403).json({ success: false, error: 'Missing admin request verification header' });
-      }
-      req.admin = {
-        username: custAuth.user.username,
-        email: custAuth.user.email,
-        userId: custAuth.user.id,
-        role: 'superadmin',
-        authMode: 'email_session'
-      };
+    if (validSession && isAuthorizedAdminEmail(validSession.email)) {
+      req.admin = validSession;
       return next();
     }
   }
 
-  return res.status(401).json({ success: false, error: 'Unauthorized: Admin authentication required' });
+  const isSafeMethod = ['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  if (!isSafeMethod && req.get('X-Admin-Requested-With') !== '1Topupzone-Admin') {
+    return res.status(403).json({ success: false, error: 'Missing admin request verification header' });
+  }
+  req.admin = {
+    username: custAuth.user.username,
+    email: custAuth.user.email,
+    userId: custAuth.user.id,
+    role: 'superadmin',
+    authMode: 'email_session'
+  };
+  return next();
 }
 
 // ==================== ADMIN REST APIS ====================
 
-// 1. Admin Login API
+// 1. Admin Login API (Strictly requires existing storefront login matching ADMIN_EMAIL in .env)
 app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
   const { password, username, email } = req.body;
   const allowed = getAllowedAdminEmails();
-  let targetEmail = String(email || '').trim().toLowerCase();
+  if (allowed.size === 0) {
+    return res.status(403).json({ success: false, error: 'Admin access is disabled until ADMIN_EMAIL is configured' });
+  }
 
-  if (allowed.size > 0) {
-    if (targetEmail && !targetEmail.includes('@')) {
-      const resolved = await db.getUserByEmailOrUsername(targetEmail);
-      if (resolved && resolved.email) {
-        targetEmail = String(resolved.email).trim().toLowerCase();
-      }
+  const custAuth = await getCustomerFromRequest(req);
+  if (!custAuth || (custAuth.user.status || '').toLowerCase() === 'suspended' || !isAuthorizedAdminEmail(custAuth.user.email)) {
+    return res.status(403).json({ success: false, error: 'Admin login requires an active session with the authorized administrator email' });
+  }
+
+  let targetEmail = String(email || custAuth.user.email || '').trim().toLowerCase();
+  if (targetEmail && !targetEmail.includes('@') && username) {
+    const resolved = await db.getUserByEmailOrUsername(username);
+    if (resolved && resolved.email) {
+      targetEmail = String(resolved.email).trim().toLowerCase();
     }
-    if (!targetEmail && username) {
-      const resolved = await db.getUserByEmailOrUsername(username);
-      if (resolved && resolved.email) {
-        targetEmail = String(resolved.email).trim().toLowerCase();
-      }
-    }
-    if (!targetEmail) {
-      const custAuth = await getCustomerFromRequest(req);
-      if (custAuth && custAuth.user?.email) {
-        targetEmail = String(custAuth.user.email).trim().toLowerCase();
-      }
-    }
-    if (!targetEmail || !isAuthorizedAdminEmail(targetEmail)) {
-      return res.status(403).json({ success: false, error: 'Admin login is restricted to the authorized administrator email' });
-    }
-    const custCheck = await db.authenticateCustomer(targetEmail, password);
-    const adminPassOk = custCheck.success ? true : await verifyAdminCredential(password);
-    if (!adminPassOk) {
-      return res.status(401).json({ success: false, error: 'Incorrect email or password' });
-    }
-  } else {
-    const valid = await verifyAdminCredential(password);
-    if (!valid) {
-      return res.status(401).json({ success: false, error: 'Incorrect admin password' });
-    }
+  }
+  if (!targetEmail || targetEmail !== String(custAuth.user.email).trim().toLowerCase() || !isAuthorizedAdminEmail(targetEmail)) {
+    return res.status(403).json({ success: false, error: 'Admin login is restricted to your signed-in administrator email' });
+  }
+
+  const custCheck = await db.authenticateCustomer(targetEmail, password);
+  const adminPassOk = custCheck.success ? true : await verifyAdminCredential(password);
+  if (!adminPassOk) {
+    return res.status(401).json({ success: false, error: 'Incorrect email or password' });
   }
 
   const token = crypto.randomBytes(32).toString('hex');
@@ -3208,7 +3271,8 @@ app.all('/api/cron/sync-rates', async (req, res) => {
       isAutoRateSyncRunning = false;
     }
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[Cron Sync] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -3340,7 +3404,8 @@ app.get('/api/settings/public', async (req, res) => {
       orderPrefix: settings.order_prefix || '1TOPUPZONE'
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[Public Settings] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -3406,17 +3471,20 @@ app.delete('/api/admin/coupons/:code', requireAdminAuth, async (req, res) => {
 });
 
 // 5. Validate Promo Coupon (Public / Storefront)
-app.post('/api/coupons/validate', async (req, res) => {
+app.post('/api/coupons/validate', couponLimiter, async (req, res) => {
   try {
     const { code, amount } = req.body;
-    if (!code) return res.status(400).json({ success: false, error: 'Promo coupon code is required' });
+    if (!code || typeof code !== 'string') {
+      return res.status(400).json({ success: false, error: 'Promo coupon code is required' });
+    }
     const result = await db.validateCoupon(code, Number(amount) || 0);
     if (!result.valid) {
       return res.status(400).json({ success: false, error: result.error });
     }
     res.json({ success: true, ...result });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    console.error('[Coupons Validate] Error:', e);
+    res.status(500).json({ success: false, error: publicErrorMessage(e) });
   }
 });
 
@@ -3498,7 +3566,7 @@ app.get('/api/media/game/:id', async (req, res) => {
       return res.send(FALLBACK_GAME_SVG);
     }
 
-    if (rawUrl.startsWith('/')) {
+    if (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) {
       return res.redirect(302, rawUrl);
     }
 
@@ -4021,7 +4089,8 @@ app.get('/api/tickets', requireCustomerAuth, async (req, res) => {
     const tickets = await db.getTickets({ userId: req.user.id, limit: 50 });
     res.json({ success: true, tickets });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    console.error('[Tickets] Error:', e);
+    res.status(500).json({ success: false, error: publicErrorMessage(e) });
   }
 });
 
@@ -4412,9 +4481,9 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
   }
 });
 
-// 5. Track Order API (/api/orders/:orderId)
-app.get('/api/orders/:orderId', async (req, res) => {
-  const queryId = req.params.orderId.trim();
+// 5. Track Order API (/api/orders/:orderId) — masks sensitive player/voucher fields for non-owners
+app.get('/api/orders/:orderId', orderTrackLimiter, async (req, res) => {
+  const queryId = String(req.params.orderId || '').trim();
   const order = await db.getOrder(queryId);
 
   if (!order) {
@@ -4422,7 +4491,25 @@ app.get('/api/orders/:orderId', async (req, res) => {
   }
 
   const latest = await refreshOrderStatusIfPending(order);
-  res.json({ success: true, order: sanitizeOrderForCustomer(latest) });
+  const safeOrder = sanitizeOrderForCustomer(latest);
+  const auth = await getCustomerFromRequest(req).catch(() => null);
+  const isOwnerOrAdmin = Boolean(
+    auth && ((latest.userId && auth.user.id === latest.userId) || isAuthorizedAdminEmail(auth.user.email))
+  );
+
+  if (!isOwnerOrAdmin && safeOrder) {
+    const pid = String(safeOrder.playerId || '');
+    safeOrder.playerId = pid.length > 4 ? `${pid.slice(0, 3)}***${pid.slice(-1)}` : '****';
+    if (safeOrder.zoneId) safeOrder.zoneId = '***';
+    if (safeOrder.ign) {
+      const ignStr = String(safeOrder.ign);
+      safeOrder.ign = ignStr.length > 2 ? `${ignStr.slice(0, 2)}***` : '***';
+    }
+    delete safeOrder.voucher;
+    delete safeOrder.sn;
+  }
+
+  res.json({ success: true, order: safeOrder });
 });
 
 // 6. Get Logged-In Customer Orders
@@ -4881,7 +4968,8 @@ app.get('/api/wallet/deposit-intent/:id/status', requireCustomerAuth, cryptoStat
       newBalance: user?.walletBalance
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[Wallet Intent Status] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -4894,7 +4982,8 @@ app.post('/api/wallet/deposit-intent/:id/cancel', requireCustomerAuth, async (re
     }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[Wallet Intent Cancel] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -5026,7 +5115,8 @@ app.post('/api/wallet/deposits/:id/check', requireCustomerAuth, cryptoDepositLim
 
     return res.status(400).json({ success: false, error: verification.reason });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[Wallet Deposit Check] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -5300,11 +5390,12 @@ app.get('/api/user/api-keys', requireCustomerAuth, async (req, res) => {
       keys
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[API Keys List] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
-app.post('/api/user/api-keys', requireCustomerAuth, async (req, res) => {
+app.post('/api/user/api-keys', apiKeyManageLimiter, requireCustomerAuth, async (req, res) => {
   try {
     const { label, allowedIps, webhookUrl } = req.body || {};
     const cleanWebhook = String(webhookUrl || '').trim();
@@ -5326,7 +5417,7 @@ app.post('/api/user/api-keys', requireCustomerAuth, async (req, res) => {
   }
 });
 
-app.put('/api/user/api-keys/:keyId', requireCustomerAuth, async (req, res) => {
+app.put('/api/user/api-keys/:keyId', apiKeyManageLimiter, requireCustomerAuth, async (req, res) => {
   try {
     const { label, allowedIps, webhookUrl, isActive, regenerateKey, regenerateWebhookSecret } = req.body || {};
     if (webhookUrl !== undefined && String(webhookUrl).trim() && !isSafeWebhookUrl(webhookUrl)) {
@@ -5353,13 +5444,14 @@ app.put('/api/user/api-keys/:keyId', requireCustomerAuth, async (req, res) => {
   }
 });
 
-app.delete('/api/user/api-keys/:keyId', requireCustomerAuth, async (req, res) => {
+app.delete('/api/user/api-keys/:keyId', apiKeyManageLimiter, requireCustomerAuth, async (req, res) => {
   try {
     const ok = await db.revokeUserApiKey(req.params.keyId, req.user.id);
     if (!ok) return res.status(404).json({ success: false, error: 'API key not found' });
     res.json({ success: true, message: 'API key revoked permanently.' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[API Key Revoke] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -5453,7 +5545,8 @@ app.get('/api/v1/games', apiV1Limiter, requireApiKeyAuth, async (req, res) => {
       games: results
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[API v1 Games] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -5472,7 +5565,8 @@ app.get('/api/v1/games/:id', apiV1Limiter, requireApiKeyAuth, async (req, res) =
     clean.category = resolveStoreCategory(game.category, customCategories);
     res.json({ success: true, pricingTier: isReseller ? 'reseller' : 'standard', game: clean });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[API v1 Game Detail] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -5521,7 +5615,8 @@ app.get('/api/v1/orders/:identifier', apiV1Limiter, requireApiKeyAuth, async (re
     const latest = await refreshOrderStatusIfPending(order);
     res.json({ success: true, order: sanitizeOrderForCustomer(latest) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[API v1 Order Detail] Error:', err);
+    res.status(500).json({ success: false, error: publicErrorMessage(err) });
   }
 });
 
@@ -5530,7 +5625,12 @@ app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (req.path.startsWith('/api') || req.path.startsWith('/webhook')) {
     const status = err.status || err.statusCode || 500;
-    return res.status(status).json({ success: false, error: err.message || 'Internal server error' });
+    const isServerErr = status >= 500;
+    if (isServerErr) console.error('[API Error]', err);
+    return res.status(status).json({
+      success: false,
+      error: isServerErr ? publicErrorMessage(err) : (err.message || 'Request error')
+    });
   }
   next(err);
 });

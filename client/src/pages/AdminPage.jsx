@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { adminRequest, setAdminToken } from '../api/admin';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import ErrorPage from './ErrorPage';
+import { DashboardSkeleton } from '../components/Skeleton';
 import '../styles/admin.css';
 import AdminOverviewTab from './admin/AdminOverviewTab';
 import AdminOrdersTab from './admin/AdminOrdersTab';
@@ -29,6 +32,7 @@ const ADMIN_TABS = [
 ];
 
 export default function AdminPage() {
+  const { user, authLoading, logout } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -37,12 +41,6 @@ export default function AdminPage() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [activeTab, setActiveTab] = useState('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  // Login Form
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [loginError, setLoginError] = useState('');
-  const [loggingIn, setLoggingIn] = useState(false);
 
   // Overview / Telemetry shared state
   const [overviewStats, setOverviewStats] = useState(null);
@@ -99,7 +97,15 @@ export default function AdminPage() {
   }, [loadOverview, navigate]);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!user || !user.isAdmin) {
+      setAuthenticated(false);
+      setCheckingAuth(false);
+      return;
+    }
+
     let cancelled = false;
+    setCheckingAuth(true);
     async function init() {
       try {
         await adminRequest('/api/admin/me', {}, { onUnauthorized: handleUnauthorized });
@@ -119,47 +125,16 @@ export default function AdminPage() {
     return () => {
       cancelled = true;
     };
-  }, [handleUnauthorized, loadOverview]);
-
-  async function handleLoginSubmit(e) {
-    e.preventDefault();
-    setLoginError('');
-    setLoggingIn(true);
-    try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ email: loginEmail.trim(), password: loginPass }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (data.success && data.token) {
-        setAdminToken(data.token);
-        setLoginPass('');
-        setAuthenticated(true);
-        showToast('Welcome, Admin!', 'pink');
-        loadOverview();
-      } else {
-        const msg = data.error || 'Invalid credentials';
-        setLoginError(msg);
-        showToast(msg, 'error');
-      }
-    } catch {
-      setLoginError('Login connection error');
-      showToast('Login connection error', 'error');
-    } finally {
-      setLoggingIn(false);
-    }
-  }
+  }, [authLoading, user, handleUnauthorized, loadOverview]);
 
   async function handleLogout() {
     try {
       await adminRequest('/api/admin/logout', { method: 'POST' }, {});
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     } catch {
       // Ignore
     }
     setAdminToken('');
+    await logout();
     navigate('/');
   }
 
@@ -207,6 +182,22 @@ export default function AdminPage() {
     ? `✏️ Edit Product (${editingGameId})`
     : ADMIN_TABS.find((t) => t.id === activeTab)?.label || 'Admin Panel';
   const topixBal = overviewStats?.topixBalance ?? telemetry?.topix?.balance;
+
+  if (authLoading || (user?.isAdmin && checkingAuth)) {
+    return (
+      <div style={{ minHeight: '100vh', background: 'var(--butter-cream-bg)', padding: '2rem 1rem' }}>
+        <DashboardSkeleton />
+      </div>
+    );
+  }
+
+  if (!user || !user.isAdmin || !authenticated) {
+    return (
+      <div style={{ minHeight: '100vh', background: 'var(--butter-cream-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <ErrorPage code="404" />
+      </div>
+    );
+  }
 
   return (
     <div className="admin-shell">
@@ -349,52 +340,6 @@ export default function AdminPage() {
           ) : null}
         </div>
       </div>
-
-      {/* Admin Login Gate */}
-      {!checkingAuth && !authenticated && (
-        <div className="modal-overlay">
-          <div className="modal-card neu-convex auth-modal-card">
-            <div className="auth-modal-head">
-              <div className="brand-logo-badge neu-pressed auth-logo-badge">🛡️</div>
-              <h3>Admin Control Panel</h3>
-              <p>Sign in with your administrator credentials</p>
-            </div>
-            {loginError && <div className="auth-error-box">{loginError}</div>}
-            <form className="subpage-form" onSubmit={handleLoginSubmit}>
-              <div>
-                <label htmlFor="adminEmailInput">Admin Email</label>
-                <input
-                  id="adminEmailInput"
-                  type="email"
-                  className="subpage-input"
-                  placeholder="admin@1topupzone.com"
-                  value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <label htmlFor="adminPasswordInput">Password</label>
-                <input
-                  id="adminPasswordInput"
-                  type="password"
-                  className="subpage-input"
-                  placeholder="Enter admin password"
-                  value={loginPass}
-                  onChange={(e) => setLoginPass(e.target.value)}
-                  required
-                />
-              </div>
-              <button type="submit" className="neu-btn pink-btn full-width" disabled={loggingIn}>
-                {loggingIn ? 'Verifying...' : 'Unlock Admin Panel'}
-              </button>
-              <Link to="/" style={{ textAlign: 'center', fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                ← Return to Storefront
-              </Link>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
