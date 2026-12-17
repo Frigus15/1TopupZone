@@ -143,9 +143,135 @@ function sanitizeOrderForCustomer(order) {
   delete obj.topixOrderId;
   delete obj.topixStatus;
   delete obj.userId;
+  delete obj.webhookSecret;
+  delete obj.apiKeyId;
   delete obj.__v;
   delete obj._id;
   return obj;
+}
+
+function getNormalizedClientIp(req) {
+  const raw = req.ip || req.socket?.remoteAddress || '';
+  return String(raw).split(',')[0].trim().replace(/^::ffff:/i, '');
+}
+
+function ipv4ToInt(ip) {
+  const parts = String(ip).split('.');
+  if (parts.length !== 4) return null;
+  let val = 0;
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    val = (val << 8) + n;
+  }
+  return val >>> 0;
+}
+
+function isIpAllowedForKey(clientIp, allowedIps = []) {
+  if (!Array.isArray(allowedIps) || allowedIps.length === 0) return true;
+  const cleanClient = String(clientIp || '').trim().replace(/^::ffff:/i, '');
+  if (!cleanClient) return false;
+  for (const entry of allowedIps) {
+    const rule = String(entry || '').trim().replace(/^::ffff:/i, '');
+    if (!rule) continue;
+    if (rule === cleanClient) return true;
+    if (rule.includes('/')) {
+      const [base, prefixStr] = rule.split('/');
+      const prefix = Number(prefixStr);
+      const baseInt = ipv4ToInt(base);
+      const clientInt = ipv4ToInt(cleanClient);
+      if (baseInt !== null && clientInt !== null && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+        const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+        if ((baseInt & mask) === (clientInt & mask)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isSafeWebhookUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '::1' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return false;
+    }
+    const ipv4 = ipv4ToInt(host);
+    if (ipv4 !== null) {
+      const a = (ipv4 >>> 24) & 255;
+      const b = (ipv4 >>> 16) & 255;
+      if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildWebhookEventName(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'completed') return 'order.completed';
+  if (s === 'refunded') return 'order.refunded';
+  if (s === 'failed' || s === 'cancelled') return 'order.failed';
+  return 'order.updated';
+}
+
+async function dispatchOrderWebhook(order, eventName = null) {
+  try {
+    if (!order || !order.webhookUrl || !isSafeWebhookUrl(order.webhookUrl)) return false;
+    const urlObj = new URL(order.webhookUrl);
+    const event = eventName || buildWebhookEventName(order.status);
+    const payloadStr = JSON.stringify({
+      event,
+      timestamp: new Date().toISOString(),
+      order: sanitizeOrderForCustomer(order)
+    });
+    const sig = order.webhookSecret
+      ? `sha256=${crypto.createHmac('sha256', String(order.webhookSecret)).update(payloadStr).digest('hex')}`
+      : '';
+    const client = urlObj.protocol === 'https:' ? https : http;
+    const ok = await new Promise((resolve) => {
+      const req = client.request(
+        {
+          hostname: urlObj.hostname,
+          port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+          path: `${urlObj.pathname}${urlObj.search}`,
+          method: 'POST',
+          timeout: 6000,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payloadStr),
+            'User-Agent': '1TopupZone-Webhook/1.0',
+            'X-1TopupZone-Event': event,
+            ...(sig ? { 'X-1TopupZone-Signature': sig } : {})
+          }
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode >= 200 && res.statusCode < 300);
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.on('error', () => resolve(false));
+      req.write(payloadStr);
+      req.end();
+    });
+    if (ok && order.orderId) {
+      db.updateOrder(order.orderId, { webhookDeliveredAt: new Date() }).catch(() => {});
+    }
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function getUpstreamMediaHost() {
@@ -446,6 +572,7 @@ const checkoutLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, ke
 const cryptoDepositLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: 'crypto_dep' });
 const cryptoIntentCreateLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 6, keyPrefix: 'crypto_intent' });
 const cryptoStatusLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 80, keyPrefix: 'crypto_status' });
+const apiV1Limiter = createRateLimiter({ windowMs: 60 * 1000, max: 120, keyPrefix: 'api_v1' });
 const lastManualBep20CheckByUser = new Map();
 
 // Ensure MongoDB connection finishes before handling API/Webhook traffic (critical for serverless cold starts)
@@ -583,11 +710,14 @@ app.post('/webhook/topix', express.raw({ type: 'application/json' }), async (req
         }
       }
 
-      await db.updateOrder(order.orderId, {
+      const updatedOrder = await db.updateOrder(order.orderId, {
         status: newStatus,
         topixStatus: order_status,
         deliverySteps: steps
       });
+      if (updatedOrder && updatedOrder.webhookUrl) {
+        dispatchOrderWebhook(updatedOrder).catch(() => {});
+      }
     }
 
     return res.json({ status: 'ok' });
@@ -681,6 +811,45 @@ async function requireCustomerAuth(req, res, next) {
   }
   req.user = auth.user;
   req.customerToken = auth.token;
+  next();
+}
+
+async function requireApiKeyAuth(req, res, next) {
+  let rawKey = String(req.get('X-API-Key') || req.get('x-api-key') || '').trim();
+  if (!rawKey) {
+    const authHeader = String(req.get('Authorization') || '').trim();
+    if (authHeader.startsWith('Bearer ')) {
+      rawKey = authHeader.substring(7).trim();
+    }
+  }
+  if (!rawKey || !rawKey.startsWith('tz_live_')) {
+    return res.status(401).json({ success: false, error: 'Missing or invalid API key. Pass X-API-Key: tz_live_...' });
+  }
+
+  const keyDoc = await db.findApiKeyByRawKey(rawKey);
+  if (!keyDoc) {
+    return res.status(401).json({ success: false, error: 'Invalid API key' });
+  }
+  if (keyDoc.isActive === false) {
+    return res.status(403).json({ success: false, error: 'This API key is disabled or revoked' });
+  }
+
+  const clientIp = getNormalizedClientIp(req);
+  if (!isIpAllowedForKey(clientIp, keyDoc.allowedIps || [])) {
+    return res.status(403).json({ success: false, error: `IP address ${clientIp || 'unknown'} is not whitelisted for this API key` });
+  }
+
+  const user = await db.getUser(keyDoc.userId);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'API key owner account not found' });
+  }
+  if ((user.status || '').toLowerCase() === 'suspended') {
+    return res.status(403).json({ success: false, error: 'Account is suspended. Please contact support.' });
+  }
+
+  db.touchApiKeyUsage(keyDoc.id, clientIp);
+  req.user = user;
+  req.apiKeyDoc = keyDoc;
   next();
 }
 
@@ -1057,6 +1226,9 @@ app.put('/api/admin/orders/:orderId', requireAdminAuth, async (req, res) => {
     }
 
     const updated = await db.updateOrder(order.orderId, updates);
+    if (updated && updated.webhookUrl && status && status !== order.status) {
+      dispatchOrderWebhook(updated).catch(() => {});
+    }
     await db.logAuditEvent({
       action: 'ORDER_UPDATE',
       category: 'Orders',
@@ -1091,6 +1263,9 @@ app.patch('/api/admin/orders/:orderId/status', requireAdminAuth, async (req, res
     status,
     deliverySteps: steps
   });
+  if (updated && updated.webhookUrl) {
+    dispatchOrderWebhook(updated).catch(() => {});
+  }
 
   res.json({ success: true, message: `Order updated to ${status}`, order: updated });
 });
@@ -1134,6 +1309,10 @@ app.post('/api/admin/orders/:orderId/refund', requireAdminAuth, async (req, res)
         status: 'Completed'
       });
     }
+  }
+
+  if (updatedOrder && updatedOrder.webhookUrl) {
+    dispatchOrderWebhook(updatedOrder, 'order.refunded').catch(() => {});
   }
 
   res.json({
@@ -3846,169 +4025,167 @@ app.get('/api/tickets', requireCustomerAuth, async (req, res) => {
   }
 });
 
-// 4. Create Top-Up Order API (Authenticated, Atomic Balance Deduction, Server-Side Coupon & Strict Gateway Handling)
-app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req, res) => {
-  try {
-    const settings = await db.getAllSettings();
-    if (settings.maintenance_mode && settings.maintenance_mode.active) {
-      return res.status(503).json({
+// Shared Order Execution Helper (Used by Storefront Checkout & Partner /api/v1/orders)
+async function executeCustomerOrder({
+  user,
+  gameId,
+  packId,
+  playerId,
+  zoneId,
+  ign,
+  charname,
+  couponCode,
+  externalRef = null,
+  viaApi = false,
+  apiKeyId = null,
+  webhookUrl = null,
+  webhookSecret = null
+}) {
+  const settings = await db.getAllSettings();
+  if (settings.maintenance_mode && settings.maintenance_mode.active) {
+    return {
+      httpStatus: 503,
+      body: {
         success: false,
         error: settings.maintenance_mode.message || 'Storefront is currently undergoing scheduled maintenance. Please check back shortly.'
-      });
-    }
-
-    const { gameId, playerId, zoneId, ign, charname, couponCode } = req.body;
-    const packId = req.body.packId || req.body.packageId;
-
-    const game = await db.getGame(gameId);
-    if (!game || game.isActive === false) {
-      return res.status(404).json({ success: false, error: 'Selected game is unavailable' });
-    }
-
-    const pack = (game.packages || []).find(p => p.id === packId);
-    if (!pack) {
-      return res.status(404).json({ success: false, error: 'Selected package invalid' });
-    }
-
-    const isVoucher = Boolean(game.isVoucher);
-    const schema = Array.isArray(game.inputSchema) ? game.inputSchema : [];
-    const userField = schema.find(f => f.key === 'userid');
-    const serverField = schema.find(f => f.key === 'serverid');
-    const charField = schema.find(f => f.key === 'charname');
-    const needsUser = !isVoucher && (schema.length === 0 || Boolean(userField && userField.required !== false));
-    const needsZone = !isVoucher && Boolean(serverField ? serverField.required !== false : game.requiresZone);
-    const needsChar = !isVoucher && Boolean(charField ? charField.required !== false : game.requiresCharname);
-
-    const effectivePlayerId = (playerId && String(playerId).trim())
-      ? String(playerId).trim()
-      : (isVoucher ? (req.user.email || req.user.username || req.user.id || 'VOUCHER') : '');
-    const effectiveZoneId = zoneId ? String(zoneId).trim() : '';
-
-    if (needsUser && effectivePlayerId.length < 2) {
-      return res.status(400).json({ success: false, error: `${userField ? userField.label : 'Player ID'} is required` });
-    }
-    if (needsZone && !effectiveZoneId) {
-      return res.status(400).json({ success: false, error: `${serverField ? serverField.label : 'Server / Zone ID'} is required` });
-    }
-    if (needsChar && (!charname || !String(charname).trim())) {
-      return res.status(400).json({ success: false, error: `${charField ? charField.label : 'Character Name'} is required` });
-    }
-
-    const isReseller = String(req.user?.role || '').toLowerCase() === 'reseller';
-    const unitPrice = (isReseller && pack.resellerPrice !== undefined && pack.resellerPrice !== null && Number(pack.resellerPrice) > 0)
-      ? Number(pack.resellerPrice)
-      : Number(pack.price);
-    const baseAmount = parseFloat(unitPrice.toFixed(2));
-    let finalAmount = baseAmount;
-    let appliedCoupon = null;
-
-    if (couponCode && String(couponCode).trim()) {
-      const couponResult = await db.validateCoupon(couponCode, baseAmount);
-      if (!couponResult.valid) {
-        return res.status(400).json({ success: false, error: couponResult.error });
       }
-      appliedCoupon = couponResult;
-      finalAmount = couponResult.finalAmount;
-    }
+    };
+  }
 
-    // Atomic wallet balance deduction (prevents double-spend race conditions)
-    const deductedUser = await db.atomicDeductBalance(req.user.id, finalAmount);
-    if (!deductedUser) {
-      const latestUser = await db.getUser(req.user.id);
-      const bal = latestUser ? Number(latestUser.walletBalance).toFixed(2) : '0.00';
-      return res.status(400).json({
+  if (externalRef) {
+    const existingByRef = await db.getOrderByExternalRef(user.id, externalRef);
+    if (existingByRef) {
+      const latestUser = await db.getUser(user.id);
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          idempotent: true,
+          message: 'Existing order returned for reference.',
+          order: sanitizeOrderForCustomer(existingByRef),
+          walletBalance: latestUser ? latestUser.walletBalance : user.walletBalance
+        }
+      };
+    }
+  }
+
+  const game = await db.getGame(gameId);
+  if (!game || game.isActive === false) {
+    return { httpStatus: 404, body: { success: false, error: 'Selected game is unavailable' } };
+  }
+
+  const pack = (game.packages || []).find(p => p.id === packId || String(p.denom || '') === String(packId || ''));
+  if (!pack) {
+    return { httpStatus: 404, body: { success: false, error: 'Selected package invalid' } };
+  }
+
+  const isVoucher = Boolean(game.isVoucher);
+  const schema = Array.isArray(game.inputSchema) ? game.inputSchema : [];
+  const userField = schema.find(f => f.key === 'userid');
+  const serverField = schema.find(f => f.key === 'serverid');
+  const charField = schema.find(f => f.key === 'charname');
+  const needsUser = !isVoucher && (schema.length === 0 || Boolean(userField && userField.required !== false));
+  const needsZone = !isVoucher && Boolean(serverField ? serverField.required !== false : game.requiresZone);
+  const needsChar = !isVoucher && Boolean(charField ? charField.required !== false : game.requiresCharname);
+
+  const effectivePlayerId = (playerId && String(playerId).trim())
+    ? String(playerId).trim()
+    : (isVoucher ? (user.email || user.username || user.id || 'VOUCHER') : '');
+  const effectiveZoneId = zoneId ? String(zoneId).trim() : '';
+
+  if (needsUser && effectivePlayerId.length < 2) {
+    return { httpStatus: 400, body: { success: false, error: `${userField ? userField.label : 'Player ID'} is required` } };
+  }
+  if (needsZone && !effectiveZoneId) {
+    return { httpStatus: 400, body: { success: false, error: `${serverField ? serverField.label : 'Server / Zone ID'} is required` } };
+  }
+  if (needsChar && (!charname || !String(charname).trim())) {
+    return { httpStatus: 400, body: { success: false, error: `${charField ? charField.label : 'Character Name'} is required` } };
+  }
+
+  const isReseller = String(user?.role || '').toLowerCase() === 'reseller';
+  const unitPrice = (isReseller && pack.resellerPrice !== undefined && pack.resellerPrice !== null && Number(pack.resellerPrice) > 0)
+    ? Number(pack.resellerPrice)
+    : Number(pack.price);
+  const baseAmount = parseFloat(unitPrice.toFixed(2));
+  let finalAmount = baseAmount;
+  let appliedCoupon = null;
+
+  if (couponCode && String(couponCode).trim()) {
+    const couponResult = await db.validateCoupon(couponCode, baseAmount);
+    if (!couponResult.valid) {
+      return { httpStatus: 400, body: { success: false, error: couponResult.error } };
+    }
+    appliedCoupon = couponResult;
+    finalAmount = couponResult.finalAmount;
+  }
+
+  const deductedUser = await db.atomicDeductBalance(user.id, finalAmount);
+  if (!deductedUser) {
+    const latestUser = await db.getUser(user.id);
+    const bal = latestUser ? Number(latestUser.walletBalance).toFixed(2) : '0.00';
+    return {
+      httpStatus: 400,
+      body: {
         success: false,
         error: `Insufficient wallet balance! Current balance is ${bal} USDT, order requires ${finalAmount.toFixed(2)} USDT.`
-      });
-    }
-
-    const walletTxId = `TX-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
-    await db.insertTransaction({
-      id: walletTxId,
-      userId: req.user.id,
-      type: 'Debit',
-      title: `${game.name} Top-Up (${pack.name})${appliedCoupon ? ` [Coupon: ${appliedCoupon.code}]` : ''}`,
-      amount: finalAmount,
-      currency: 'USDT',
-      status: 'Completed'
-    });
-
-    if (appliedCoupon) {
-      await db.incrementCouponUsage(appliedCoupon.code);
-    }
-
-    const newOrderId = generate1TopupZoneOrderId();
-    const reference = newOrderId;
-    const provider = String(game.apiProvider || 'topix').trim().toLowerCase();
-    const topixGameCode = game.topixGameCode || (provider === 'smileone' ? game.id : (TOPIX_GAME_MAP[game.id] || game.id));
-    const denom = pack.denom || String(pack.amount);
-
-    let topixOrderId = null;
-    let orderStatus = 'Processing';
-    let topixStatus = 'pending';
-    let apiLatency = '0.9s';
-    let dispatchErrorMsg = null;
-
-    if (provider === 'smileone') {
-      if (smileOne.isConfigured()) {
-        try {
-          const startTime = Date.now();
-          const smileRegion = smileOne.normalizeRegion(game.smileRegion) || 'br';
-          console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, product: ${topixGameCode} (${smileRegion}), productid: ${denom}...`);
-          const smileRes = await smileOne.createOrder({
-            product: topixGameCode,
-            productid: denom,
-            userid: isVoucher ? '' : effectivePlayerId,
-            zoneid: (!isVoucher && effectiveZoneId) ? effectiveZoneId : '',
-            region: smileRegion
-          });
-
-          apiLatency = `${((Date.now() - startTime) / 1000).toFixed(1)}s`;
-          await db.logTopixEvent('smileone_createorder', { reference, product: topixGameCode, productid: denom, userid: playerId }, smileRes);
-
-          if (smileRes && smileRes.ok && smileRes.orderId) {
-            topixOrderId = smileRes.orderId;
-            orderStatus = 'Completed';
-            topixStatus = 'successful';
-          } else {
-            const rawErr = String((smileRes && smileRes.message) || '').trim();
-            dispatchErrorMsg = (rawErr && !/smile|uid|sign/i.test(rawErr))
-              ? rawErr
-              : 'Automated fulfillment gateway rejected dispatch.';
-          }
-        } catch (dispatchErr) {
-          console.error('[Wholesale Gateway] Exception:', dispatchErr.message);
-          dispatchErrorMsg = 'Automated fulfillment gateway unreachable.';
-        }
-      } else if (process.env.ALLOW_DEMO_MODE === 'true' && !IS_PRODUCTION) {
-        topixOrderId = `DEMO${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
-        orderStatus = 'Completed';
-        topixStatus = 'successful';
-      } else {
-        dispatchErrorMsg = 'Top-up fulfillment gateway is not configured on this server.';
       }
-    } else if (TOPIX_CONFIG.apiKey) {
+    };
+  }
+
+  const walletTxId = `TX-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+  await db.insertTransaction({
+    id: walletTxId,
+    userId: user.id,
+    type: 'Debit',
+    title: `${game.name} Top-Up (${pack.name})${viaApi ? ' [API]' : ''}${appliedCoupon ? ` [Coupon: ${appliedCoupon.code}]` : ''}`,
+    amount: finalAmount,
+    currency: 'USDT',
+    status: 'Completed'
+  });
+
+  if (appliedCoupon) {
+    await db.incrementCouponUsage(appliedCoupon.code);
+  }
+
+  const newOrderId = generate1TopupZoneOrderId();
+  const reference = newOrderId;
+  const provider = String(game.apiProvider || 'topix').trim().toLowerCase();
+  const topixGameCode = game.topixGameCode || (provider === 'smileone' ? game.id : (TOPIX_GAME_MAP[game.id] || game.id));
+  const denom = pack.denom || String(pack.amount);
+
+  let topixOrderId = null;
+  let orderStatus = 'Processing';
+  let topixStatus = 'pending';
+  let apiLatency = '0.9s';
+  let dispatchErrorMsg = null;
+
+  if (provider === 'smileone') {
+    if (smileOne.isConfigured()) {
       try {
         const startTime = Date.now();
-        console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, game: ${topixGameCode}, denom: ${denom}...`);
-        const topixRes = await topix.submitOrder({
-          game: topixGameCode,
-          userid: isVoucher ? undefined : effectivePlayerId,
-          serverid: (!isVoucher && effectiveZoneId) ? effectiveZoneId : undefined,
-          charname: charname || ign || undefined,
-          denom: denom,
-          reference: reference
+        const smileRegion = smileOne.normalizeRegion(game.smileRegion) || 'br';
+        console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, product: ${topixGameCode} (${smileRegion}), productid: ${denom}...`);
+        const smileRes = await smileOne.createOrder({
+          product: topixGameCode,
+          productid: denom,
+          userid: isVoucher ? '' : effectivePlayerId,
+          zoneid: (!isVoucher && effectiveZoneId) ? effectiveZoneId : '',
+          region: smileRegion
         });
 
         apiLatency = `${((Date.now() - startTime) / 1000).toFixed(1)}s`;
-        await db.logTopixEvent('submit_order', { reference, game: topixGameCode, denom, userid: playerId }, topixRes);
+        await db.logTopixEvent('smileone_createorder', { reference, product: topixGameCode, productid: denom, userid: playerId }, smileRes);
 
-        if (topixRes && topixRes.status === 'success') {
-          topixOrderId = topixRes.order_id;
-          orderStatus = 'Processing';
-          topixStatus = 'pending';
+        if (smileRes && smileRes.ok && smileRes.orderId) {
+          topixOrderId = smileRes.orderId;
+          orderStatus = 'Completed';
+          topixStatus = 'successful';
         } else {
-          dispatchErrorMsg = (topixRes && topixRes.message) ? topixRes.message : 'Automated fulfillment gateway rejected dispatch.';
+          const rawErr = String((smileRes && smileRes.message) || '').trim();
+          dispatchErrorMsg = (rawErr && !/smile|uid|sign/i.test(rawErr))
+            ? rawErr
+            : 'Automated fulfillment gateway rejected dispatch.';
         }
       } catch (dispatchErr) {
         console.error('[Wholesale Gateway] Exception:', dispatchErr.message);
@@ -4021,58 +4198,59 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
     } else {
       dispatchErrorMsg = 'Top-up fulfillment gateway is not configured on this server.';
     }
-
-    // Refund atomically & fail cleanly if dispatch did not succeed
-    if (dispatchErrorMsg) {
-      const refundedUser = await db.atomicCreditBalance(req.user.id, finalAmount);
-      await db.insertTransaction({
-        userId: req.user.id,
-        type: 'Credit',
-        title: `Auto Refund: Failed Order ${newOrderId}`,
-        amount: finalAmount,
-        currency: 'USDT',
-        status: 'Completed'
+  } else if (TOPIX_CONFIG.apiKey) {
+    try {
+      const startTime = Date.now();
+      console.log(`[Wholesale Gateway] Submitting order ref: ${reference}, game: ${topixGameCode}, denom: ${denom}...`);
+      const topixRes = await topix.submitOrder({
+        game: topixGameCode,
+        userid: isVoucher ? undefined : effectivePlayerId,
+        serverid: (!isVoucher && effectiveZoneId) ? effectiveZoneId : undefined,
+        charname: charname || ign || undefined,
+        denom: denom,
+        reference: reference
       });
 
-      await db.insertOrder({
-        orderId: newOrderId,
-        reference,
-        topixOrderId: null,
-        userId: req.user.id,
-        gameId: game.id,
-        gameName: game.name,
-        packageTitle: pack.name,
-        amount: finalAmount,
-        currency: 'USDT',
-        playerId: effectivePlayerId,
-        zoneId: effectiveZoneId || null,
-        ign: ign || (isVoucher ? 'Digital Voucher' : 'In-Game User'),
-        paymentMethod: '1Topupzone USDT Wallet',
-        status: 'Failed',
-        topixStatus: 'error',
-        apiLatency,
-        refunded: true,
-        deliverySteps: [
-          { step: 'Order Created & Wallet Debited', status: 'done', timestamp: new Date().toLocaleTimeString() },
-          { step: `Fulfillment Failed & Refunded Automatically: ${dispatchErrorMsg}`, status: 'failed', timestamp: new Date().toLocaleTimeString() }
-        ]
-      });
+      apiLatency = `${((Date.now() - startTime) / 1000).toFixed(1)}s`;
+      await db.logTopixEvent('submit_order', { reference, game: topixGameCode, denom, userid: playerId }, topixRes);
 
-      return res.status(400).json({
-        success: false,
-        orderId: newOrderId,
-        refunded: true,
-        refundAmount: finalAmount,
-        error: `${dispatchErrorMsg} Your ${finalAmount.toFixed(2)} USDT has been automatically refunded to your wallet.`,
-        walletBalance: refundedUser ? refundedUser.walletBalance : deductedUser.walletBalance
-      });
+      if (topixRes && topixRes.status === 'success') {
+        topixOrderId = topixRes.order_id;
+        orderStatus = 'Processing';
+        topixStatus = 'pending';
+      } else {
+        dispatchErrorMsg = (topixRes && topixRes.message) ? topixRes.message : 'Automated fulfillment gateway rejected dispatch.';
+      }
+    } catch (dispatchErr) {
+      console.error('[Wholesale Gateway] Exception:', dispatchErr.message);
+      dispatchErrorMsg = 'Automated fulfillment gateway unreachable.';
     }
+  } else if (process.env.ALLOW_DEMO_MODE === 'true' && !IS_PRODUCTION) {
+    topixOrderId = `DEMO${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
+    orderStatus = 'Completed';
+    topixStatus = 'successful';
+  } else {
+    dispatchErrorMsg = 'Top-up fulfillment gateway is not configured on this server.';
+  }
 
-    const orderRecord = {
+  const cleanWebhookUrl = isSafeWebhookUrl(webhookUrl) ? String(webhookUrl).trim() : null;
+
+  if (dispatchErrorMsg) {
+    const refundedUser = await db.atomicCreditBalance(user.id, finalAmount);
+    await db.insertTransaction({
+      userId: user.id,
+      type: 'Credit',
+      title: `Auto Refund: Failed Order ${newOrderId}`,
+      amount: finalAmount,
+      currency: 'USDT',
+      status: 'Completed'
+    });
+
+    const failedOrder = await db.insertOrder({
       orderId: newOrderId,
-      reference: reference,
-      topixOrderId: topixOrderId,
-      userId: req.user.id,
+      reference,
+      topixOrderId: null,
+      userId: user.id,
       gameId: game.id,
       gameName: game.name,
       packageTitle: pack.name,
@@ -4081,49 +4259,96 @@ app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req,
       playerId: effectivePlayerId,
       zoneId: effectiveZoneId || null,
       ign: ign || (isVoucher ? 'Digital Voucher' : 'In-Game User'),
-      paymentMethod: '1Topupzone USDT Wallet',
-      status: orderStatus,
-      topixStatus: topixStatus,
-      apiLatency: apiLatency,
-      txHash: walletTxId,
-      refunded: false,
+      paymentMethod: viaApi ? '1Topupzone API Wallet' : '1Topupzone USDT Wallet',
+      status: 'Failed',
+      topixStatus: 'error',
+      apiLatency,
+      refunded: true,
+      externalRef: externalRef || null,
+      viaApi: Boolean(viaApi),
+      apiKeyId: apiKeyId || null,
+      webhookUrl: cleanWebhookUrl,
+      webhookSecret: webhookSecret || null,
       deliverySteps: [
-        { step: 'Order Created & Payment Secured from USDT Wallet', status: 'done', timestamp: new Date().toLocaleTimeString() },
-        { step: `Player ID Verified (${ign || 'In-Game User'})`, status: 'done', timestamp: new Date().toLocaleTimeString() },
-        { step: '1Topupzone Direct Gateway Handshake & Dispatch', status: 'done', timestamp: new Date().toLocaleTimeString() },
-        { step: orderStatus === 'Completed' ? `Credited ${pack.name} to Account` : 'Processing via 1Topupzone High-Speed Gateway', status: 'done', timestamp: new Date().toLocaleTimeString() }
+        { step: 'Order Created & Wallet Debited', status: 'done', timestamp: new Date().toLocaleTimeString() },
+        { step: `Fulfillment Failed & Refunded Automatically: ${dispatchErrorMsg}`, status: 'failed', timestamp: new Date().toLocaleTimeString() }
       ]
+    });
+
+    if (failedOrder && failedOrder.webhookUrl) {
+      dispatchOrderWebhook(failedOrder, 'order.failed').catch(() => {});
+    }
+
+    return {
+      httpStatus: 400,
+      body: {
+        success: false,
+        orderId: newOrderId,
+        reference: externalRef || newOrderId,
+        refunded: true,
+        refundAmount: finalAmount,
+        error: `${dispatchErrorMsg} Your ${finalAmount.toFixed(2)} USDT has been automatically refunded to your wallet.`,
+        walletBalance: refundedUser ? refundedUser.walletBalance : deductedUser.walletBalance
+      }
     };
+  }
 
-    await db.insertOrder(orderRecord);
-    const updatedUser = await db.getUser(req.user.id);
+  const orderRecord = {
+    orderId: newOrderId,
+    reference: reference,
+    topixOrderId: topixOrderId,
+    userId: user.id,
+    gameId: game.id,
+    gameName: game.name,
+    packageTitle: pack.name,
+    amount: finalAmount,
+    currency: 'USDT',
+    playerId: effectivePlayerId,
+    zoneId: effectiveZoneId || null,
+    ign: ign || (isVoucher ? 'Digital Voucher' : 'In-Game User'),
+    paymentMethod: viaApi ? '1Topupzone API Wallet' : '1Topupzone USDT Wallet',
+    status: orderStatus,
+    topixStatus: topixStatus,
+    apiLatency: apiLatency,
+    txHash: walletTxId,
+    refunded: false,
+    externalRef: externalRef || null,
+    viaApi: Boolean(viaApi),
+    apiKeyId: apiKeyId || null,
+    webhookUrl: cleanWebhookUrl,
+    webhookSecret: webhookSecret || null,
+    deliverySteps: [
+      { step: 'Order Created & Payment Secured from USDT Wallet', status: 'done', timestamp: new Date().toLocaleTimeString() },
+      { step: `Player ID Verified (${ign || 'In-Game User'})`, status: 'done', timestamp: new Date().toLocaleTimeString() },
+      { step: '1Topupzone Direct Gateway Handshake & Dispatch', status: 'done', timestamp: new Date().toLocaleTimeString() },
+      { step: orderStatus === 'Completed' ? `Credited ${pack.name} to Account` : 'Processing via 1Topupzone High-Speed Gateway', status: 'done', timestamp: new Date().toLocaleTimeString() }
+    ]
+  };
 
-    res.json({
+  await db.insertOrder(orderRecord);
+  if (orderRecord.webhookUrl && orderStatus === 'Completed') {
+    dispatchOrderWebhook(orderRecord, 'order.completed').catch(() => {});
+  }
+  const updatedUser = await db.getUser(user.id);
+
+  return {
+    httpStatus: 200,
+    body: {
       success: true,
       message: orderStatus === 'Completed' ? 'Top-up successfully automated and delivered!' : 'Order submitted and processing for instant delivery!',
       order: sanitizeOrderForCustomer(orderRecord),
       walletBalance: updatedUser ? updatedUser.walletBalance : deductedUser.walletBalance
-    });
-  } catch (err) {
-    console.error('[Order Create] Error:', err);
-    res.status(500).json({ success: false, error: 'Order processing error' });
-  }
-});
+    }
+  };
+}
 
-// 5. Track Order API (/api/orders/:orderId)
-app.get('/api/orders/:orderId', async (req, res) => {
-  const queryId = req.params.orderId.trim();
-  const order = await db.getOrder(queryId);
-
-  if (!order) {
-    return res.status(404).json({ success: false, error: 'Order not found. Please verify your Order ID.' });
-  }
-
+async function refreshOrderStatusIfPending(order) {
+  if (!order) return null;
   if (TOPIX_CONFIG.apiKey && order.topixOrderId && order.status === 'Processing') {
     try {
       const trackRes = await topix.trackOrder(order.topixOrderId);
       if (trackRes && trackRes.order_status) {
-        const steps = order.deliverySteps || [];
+        const steps = order.deliverySteps ? [...order.deliverySteps] : [];
         let newStatus = order.status;
 
         if (trackRes.order_status === 'successful') {
@@ -4149,20 +4374,54 @@ app.get('/api/orders/:orderId', async (req, res) => {
           }
         }
 
-        await db.updateOrder(order.orderId, {
+        const updated = await db.updateOrder(order.orderId, {
           status: newStatus,
           topixStatus: trackRes.order_status,
           voucher: trackRes.voucher || order.voucher,
           sn: trackRes.sn || order.sn,
           deliverySteps: steps
         });
+        if (updated && updated.webhookUrl && newStatus !== order.status) {
+          dispatchOrderWebhook(updated).catch(() => {});
+        }
       }
     } catch (e) {
       console.warn('[Topix track_order] Error polling status:', e.message);
     }
   }
+  return db.getOrder(order.orderId);
+}
 
-  const latest = await db.getOrder(order.orderId);
+// 4. Create Top-Up Order API (Authenticated, Atomic Balance Deduction, Server-Side Coupon & Strict Gateway Handling)
+app.post('/api/orders/create', requireCustomerAuth, checkoutLimiter, async (req, res) => {
+  try {
+    const result = await executeCustomerOrder({
+      user: req.user,
+      gameId: req.body.gameId,
+      packId: req.body.packId || req.body.packageId,
+      playerId: req.body.playerId,
+      zoneId: req.body.zoneId,
+      ign: req.body.ign,
+      charname: req.body.charname,
+      couponCode: req.body.couponCode
+    });
+    res.status(result.httpStatus).json(result.body);
+  } catch (err) {
+    console.error('[Order Create] Error:', err);
+    res.status(500).json({ success: false, error: 'Order processing error' });
+  }
+});
+
+// 5. Track Order API (/api/orders/:orderId)
+app.get('/api/orders/:orderId', async (req, res) => {
+  const queryId = req.params.orderId.trim();
+  const order = await db.getOrder(queryId);
+
+  if (!order) {
+    return res.status(404).json({ success: false, error: 'Order not found. Please verify your Order ID.' });
+  }
+
+  const latest = await refreshOrderStatusIfPending(order);
   res.json({ success: true, order: sanitizeOrderForCustomer(latest) });
 });
 
@@ -5024,6 +5283,243 @@ app.get('/api/topix/track/:orderId', requireAdminAuth, async (req, res) => {
   try {
     const data = await topix.trackOrder(orderId);
     res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== CUSTOMER & ADMIN API KEY MANAGEMENT ====================
+app.get('/api/user/api-keys', requireCustomerAuth, async (req, res) => {
+  try {
+    const keys = await db.listUserApiKeys(req.user.id);
+    const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+    const host = req.get('host');
+    res.json({
+      success: true,
+      baseUrl: host ? `${proto}://${host}/api/v1` : '/api/v1',
+      keys
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/user/api-keys', requireCustomerAuth, async (req, res) => {
+  try {
+    const { label, allowedIps, webhookUrl } = req.body || {};
+    const cleanWebhook = String(webhookUrl || '').trim();
+    if (cleanWebhook && !isSafeWebhookUrl(cleanWebhook)) {
+      return res.status(400).json({ success: false, error: 'Webhook URL must be a valid public http(s) URL' });
+    }
+    const created = await db.createUserApiKey(req.user.id, {
+      label,
+      allowedIps,
+      webhookUrl: cleanWebhook
+    });
+    res.json({
+      success: true,
+      message: 'API key created! Copy and store your raw API key safely — it will not be shown again.',
+      ...created
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.put('/api/user/api-keys/:keyId', requireCustomerAuth, async (req, res) => {
+  try {
+    const { label, allowedIps, webhookUrl, isActive, regenerateKey, regenerateWebhookSecret } = req.body || {};
+    if (webhookUrl !== undefined && String(webhookUrl).trim() && !isSafeWebhookUrl(webhookUrl)) {
+      return res.status(400).json({ success: false, error: 'Webhook URL must be a valid public http(s) URL' });
+    }
+    const updated = await db.updateUserApiKey(req.params.keyId, req.user.id, {
+      label,
+      allowedIps,
+      webhookUrl,
+      isActive,
+      regenerateKey: Boolean(regenerateKey),
+      regenerateWebhookSecret: Boolean(regenerateWebhookSecret)
+    });
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'API key not found' });
+    }
+    res.json({
+      success: true,
+      message: updated.apiKey ? 'API key regenerated! Copy the new secret key now.' : 'API key settings updated.',
+      ...updated
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/user/api-keys/:keyId', requireCustomerAuth, async (req, res) => {
+  try {
+    const ok = await db.revokeUserApiKey(req.params.keyId, req.user.id);
+    if (!ok) return res.status(404).json({ success: false, error: 'API key not found' });
+    res.json({ success: true, message: 'API key revoked permanently.' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/admin/api-keys', requireAdminAuth, async (req, res) => {
+  try {
+    const [keys, users] = await Promise.all([db.listAllApiKeys(), db.getAllUsers()]);
+    const userMap = new Map(users.map(u => [u.id, u]));
+    const enriched = keys.map(k => {
+      const owner = userMap.get(k.userId);
+      return {
+        ...k,
+        username: owner ? owner.username : k.userId,
+        email: owner ? owner.email : '',
+        role: owner ? owner.role : 'Customer',
+        walletBalance: owner ? Number(owner.walletBalance || 0) : 0
+      };
+    });
+    res.json({ success: true, keys: enriched });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.patch('/api/admin/api-keys/:keyId', requireAdminAuth, async (req, res) => {
+  try {
+    const updated = await db.updateUserApiKey(req.params.keyId, null, {
+      isActive: req.body?.isActive,
+      allowedIps: req.body?.allowedIps
+    });
+    if (!updated) return res.status(404).json({ success: false, error: 'API key not found' });
+    res.json({ success: true, ...updated });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.delete('/api/admin/api-keys/:keyId', requireAdminAuth, async (req, res) => {
+  try {
+    const ok = await db.revokeUserApiKey(req.params.keyId, null);
+    if (!ok) return res.status(404).json({ success: false, error: 'API key not found' });
+    res.json({ success: true, message: 'API key revoked.' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== PUBLIC RESELLER / PARTNER API (/api/v1/*) ====================
+app.get('/api/v1/balance', apiV1Limiter, requireApiKeyAuth, async (req, res) => {
+  res.json({
+    success: true,
+    account: {
+      id: req.user.id,
+      username: req.user.username,
+      role: req.user.role || 'Customer',
+      pricingTier: String(req.user.role || '').toLowerCase() === 'reseller' ? 'reseller' : 'standard',
+      walletBalance: Number(Number(req.user.walletBalance || 0).toFixed(2)),
+      currency: 'USDT'
+    }
+  });
+});
+
+app.get('/api/v1/games', apiV1Limiter, requireApiKeyAuth, async (req, res) => {
+  try {
+    const { category, search } = req.query;
+    const [allGames, settings] = await Promise.all([db.getGames(), db.getAllSettings()]);
+    const isReseller = String(req.user?.role || '').toLowerCase() === 'reseller';
+    const customCategories = Array.isArray(settings.custom_categories)
+      ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+      : [];
+
+    let results = allGames.map(g => {
+      const clean = sanitizeGameForCustomer(g, { isReseller });
+      clean.isTrending = Boolean(g.isTrending);
+      clean.category = resolveStoreCategory(g.category, customCategories);
+      return clean;
+    });
+
+    if (category && category !== 'all') {
+      const catLower = String(category).trim().toLowerCase();
+      results = results.filter(g => String(g.category || '').toLowerCase() === catLower);
+    }
+    if (search) {
+      const q = String(search).toLowerCase();
+      results = results.filter(g => (g.name && g.name.toLowerCase().includes(q)) || (g.id && g.id.toLowerCase().includes(q)));
+    }
+
+    res.json({
+      success: true,
+      pricingTier: isReseller ? 'reseller' : 'standard',
+      total: results.length,
+      games: results
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/v1/games/:id', apiV1Limiter, requireApiKeyAuth, async (req, res) => {
+  try {
+    const [game, settings] = await Promise.all([db.getGame(req.params.id), db.getAllSettings()]);
+    if (!game) {
+      return res.status(404).json({ success: false, error: 'Game not found' });
+    }
+    const isReseller = String(req.user?.role || '').toLowerCase() === 'reseller';
+    const customCategories = Array.isArray(settings.custom_categories)
+      ? settings.custom_categories.map(c => String(c || '').trim()).filter(Boolean)
+      : [];
+    const clean = sanitizeGameForCustomer(game, { isReseller });
+    clean.isTrending = Boolean(game.isTrending);
+    clean.category = resolveStoreCategory(game.category, customCategories);
+    res.json({ success: true, pricingTier: isReseller ? 'reseller' : 'standard', game: clean });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/v1/check-id', apiV1Limiter, requireApiKeyAuth, handleVerifyPlayer);
+
+app.post('/api/v1/orders', apiV1Limiter, requireApiKeyAuth, async (req, res) => {
+  try {
+    const reqWebhook = req.body.webhookUrl !== undefined ? String(req.body.webhookUrl).trim() : (req.apiKeyDoc?.webhookUrl || '');
+    if (reqWebhook && !isSafeWebhookUrl(reqWebhook)) {
+      return res.status(400).json({ success: false, error: 'Invalid webhookUrl: must be a public http(s) URL' });
+    }
+    const extRef = req.body.reference ? String(req.body.reference).trim().slice(0, 80) : null;
+    const result = await executeCustomerOrder({
+      user: req.user,
+      gameId: req.body.gameId,
+      packId: req.body.packId || req.body.packageId,
+      playerId: req.body.playerId,
+      zoneId: req.body.zoneId,
+      ign: req.body.ign,
+      charname: req.body.charname,
+      externalRef: extRef,
+      viaApi: true,
+      apiKeyId: req.apiKeyDoc?.id || null,
+      webhookUrl: reqWebhook || null,
+      webhookSecret: req.apiKeyDoc?.webhookSecret || null
+    });
+    res.status(result.httpStatus).json(result.body);
+  } catch (err) {
+    console.error('[API v1 Order] Error:', err);
+    res.status(500).json({ success: false, error: 'Order processing error' });
+  }
+});
+
+app.get('/api/v1/orders/:identifier', apiV1Limiter, requireApiKeyAuth, async (req, res) => {
+  try {
+    const query = String(req.params.identifier || '').trim();
+    if (!query) return res.status(400).json({ success: false, error: 'Order ID or reference is required' });
+    let order = await db.getOrder(query);
+    if (!order || order.userId !== req.user.id) {
+      const byRef = await db.getOrderByExternalRef(req.user.id, query);
+      order = byRef && byRef.userId === req.user.id ? byRef : null;
+    }
+    if (!order) {
+      return res.status(404).json({ success: false, error: 'Order not found for this account' });
+    }
+    const latest = await refreshOrderStatusIfPending(order);
+    res.json({ success: true, order: sanitizeOrderForCustomer(latest) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

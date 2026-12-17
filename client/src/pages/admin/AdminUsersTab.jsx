@@ -28,17 +28,59 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
   const [historyData, setHistoryData] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
+  const [apiKeys, setApiKeys] = useState([]);
+  const [loadingKeys, setLoadingKeys] = useState(true);
+
   const loadUsers = useCallback(async () => {
     setLoading(true);
+    setLoadingKeys(true);
     try {
-      const res = await adminRequest('/api/admin/users', {}, { onUnauthorized });
+      const [res, keysRes] = await Promise.all([
+        adminRequest('/api/admin/users', {}, { onUnauthorized }),
+        adminRequest('/api/admin/api-keys', {}, { onUnauthorized }).catch(() => null),
+      ]);
       if (res.success && res.users) setUsers(res.users);
+      if (keysRes?.success && Array.isArray(keysRes.keys)) setApiKeys(keysRes.keys);
     } catch (err) {
       if (err.message !== 'Unauthorized') showToast('Error loading customers', 'error');
     } finally {
       setLoading(false);
+      setLoadingKeys(false);
     }
   }, [onUnauthorized, showToast]);
+
+  async function handleToggleApiKey(k) {
+    try {
+      const res = await adminRequest(
+        `/api/admin/api-keys/${encodeURIComponent(k.id)}`,
+        { method: 'PATCH', body: { isActive: k.isActive === false } },
+        { onUnauthorized }
+      );
+      if (res?.success) {
+        showToast(`API key ${k.isActive === false ? 'enabled' : 'paused'}!`, 'pink');
+        await loadUsers();
+      }
+    } catch {
+      showToast('Error updating API key', 'error');
+    }
+  }
+
+  async function handleRevokeApiKey(k) {
+    if (!window.confirm(`Revoke API key "${k.label}" owned by ${k.username}?`)) return;
+    try {
+      const res = await adminRequest(
+        `/api/admin/api-keys/${encodeURIComponent(k.id)}`,
+        { method: 'DELETE' },
+        { onUnauthorized }
+      );
+      if (res?.success) {
+        showToast('API key revoked!', 'pink');
+        await loadUsers();
+      }
+    } catch {
+      showToast('Error revoking API key', 'error');
+    }
+  }
 
   useEffect(() => {
     loadUsers();
@@ -262,6 +304,102 @@ export default function AdminUsersTab({ onUnauthorized, onUserChanged }) {
                             onClick={() => handleToggleStatus(u)}
                           >
                             {isSusp ? '🔓 Unsuspend' : '🔒 Suspend'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Partner & Reseller API Keys Overview */}
+      <div className="admin-card">
+        <div className="admin-card-head">
+          <div>
+            <h3>🔑 Partner API Keys ({apiKeys.length})</h3>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+              Monitor usage, IP allowlists, webhooks, and toggle or revoke API access
+            </span>
+          </div>
+          <button type="button" className="action-btn-sm" onClick={loadUsers}>
+            🔄 Refresh
+          </button>
+        </div>
+
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>Owner</th>
+                <th>Label &amp; Key</th>
+                <th>Allowed IPs</th>
+                <th>Webhook</th>
+                <th>Requests</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loadingKeys ? (
+                <TableRowsSkeleton cols={7} rows={3} />
+              ) : apiKeys.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '1.25rem', color: 'var(--text-muted)' }}>
+                    No customer or reseller API keys have been created yet.
+                  </td>
+                </tr>
+              ) : (
+                apiKeys.map((k) => {
+                  const active = k.isActive !== false;
+                  return (
+                    <tr key={k.id}>
+                      <td>
+                        <strong>{k.username}</strong>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          {k.role || 'Customer'} • {Number(k.walletBalance || 0).toFixed(2)} USDT
+                        </div>
+                      </td>
+                      <td>
+                        <strong>{k.label}</strong>
+                        <div className="mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                          {k.keyPrefix}
+                        </div>
+                      </td>
+                      <td className="mono" style={{ fontSize: '0.74rem' }}>
+                        {(k.allowedIps || []).length > 0 ? k.allowedIps.join(', ') : 'Any IP'}
+                      </td>
+                      <td style={{ fontSize: '0.74rem', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {k.webhookUrl || '—'}
+                      </td>
+                      <td>
+                        <strong>{k.requestCount || 0}</strong>
+                        {k.lastIp && (
+                          <div className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                            {k.lastIp}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`status-badge ${active ? '' : 'status-Cancelled'}`}>
+                          {active ? 'Active' : 'Paused'}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button type="button" className="action-btn-sm" onClick={() => handleToggleApiKey(k)}>
+                            {active ? 'Pause' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            className="action-btn-sm"
+                            style={{ color: '#DC2626' }}
+                            onClick={() => handleRevokeApiKey(k)}
+                          >
+                            Revoke
                           </button>
                         </div>
                       </td>

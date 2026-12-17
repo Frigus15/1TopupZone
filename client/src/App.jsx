@@ -9,6 +9,7 @@ import DashboardPage from './pages/DashboardPage';
 import QueriesPage from './pages/QueriesPage';
 import ContactPage from './pages/ContactPage';
 import AuthPage from './pages/AuthPage';
+import ApiDocsPage from './pages/ApiDocsPage';
 import AdminPage from './pages/AdminPage';
 import ErrorPage from './pages/ErrorPage';
 import { AboutPage, PrivacyPolicyPage, RefundPolicyPage, TermsPage } from './pages/LegalPages';
@@ -38,6 +39,10 @@ export default function App() {
         <Route path="/queries.html" element={<Navigate to="/queries" replace />} />
         <Route path="/contact" element={<ContactPage />} />
         <Route path="/contact.html" element={<Navigate to="/contact" replace />} />
+        <Route path="/api-service" element={<ApiDocsPage />} />
+        <Route path="/api-service.html" element={<Navigate to="/api-service" replace />} />
+        <Route path="/api-docs" element={<Navigate to="/api-service" replace />} />
+        <Route path="/api-docs.html" element={<Navigate to="/api-service" replace />} />
         <Route path="/about" element={<AboutPage />} />
         <Route path="/about.html" element={<Navigate to="/about" replace />} />
         <Route path="/terms" element={<TermsPage />} />

@@ -12,6 +12,7 @@ const DRAWER_LINKS = [
   { to: '/wallet', icon: '💳', label: 'Wallet' },
   { to: '/queries', icon: '💬', label: 'My Queries' },
   { to: '/track-order', icon: '🔍', label: 'Track Order' },
+  { to: '/api-service', icon: '🔌', label: 'API Service' },
   { to: '/contact', icon: '🎧', label: 'Contact Us' },
   { to: '/about', icon: 'ℹ️', label: 'About Us' },
 ];
@@ -158,6 +159,10 @@ export default function Layout() {
               <span className="nav-link-icon">📊</span>
               <span>Dashboard</span>
             </NavLink>
+            <NavLink to="/api-service" className={({ isActive }) => `nav-tab-link ${isActive ? 'active' : ''}`}>
+              <span className="nav-link-icon">🔌</span>
+              <span>API</span>
+            </NavLink>
           </nav>
 
           <div className="nav-right">
@@ -292,6 +297,7 @@ export default function Layout() {
             <Link to="/orders">Orders</Link>
             <Link to="/dashboard">Dashboard</Link>
             <Link to="/wallet">Wallet</Link>
+            <Link to="/api-service">API Service</Link>
           </div>
           <div className="ot-footer-col">
             <h4>Help</h4>

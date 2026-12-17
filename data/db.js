@@ -142,6 +142,12 @@ const OrderSchema = new mongoose.Schema({
   apiLatency: { type: String, default: '0.9s' },
   txHash: { type: String },
   refunded: { type: Boolean, default: false },
+  externalRef: { type: String, default: null, index: true },
+  viaApi: { type: Boolean, default: false },
+  apiKeyId: { type: String, default: null },
+  webhookUrl: { type: String, default: null },
+  webhookSecret: { type: String, default: null },
+  webhookDeliveredAt: { type: Date, default: null },
   deliverySteps: [{
     step: String,
     status: { type: String, default: 'done' },
@@ -325,7 +331,25 @@ const TicketSchema = new mongoose.Schema({
   updatedAt: { type: Date, default: Date.now }
 });
 
-let User, Order, Transaction, AdminSession, UserSession, DepositRequest, DepositIntent, SupportTicket, TopixLog, AuditLog, Game, Setting, Coupon;
+const ApiKeySchema = new mongoose.Schema({
+  id: { type: String, unique: true, index: true, required: true },
+  userId: { type: String, required: true, index: true },
+  label: { type: String, default: 'Default API Key' },
+  keyHash: { type: String, unique: true, index: true, required: true },
+  keyPrefix: { type: String, required: true },
+  rawKey: { type: String, default: '' },
+  isActive: { type: Boolean, default: true, index: true },
+  allowedIps: { type: [String], default: [] },
+  webhookUrl: { type: String, default: '' },
+  webhookSecret: { type: String, default: '' },
+  requestCount: { type: Number, default: 0 },
+  lastUsedAt: { type: Date, default: null },
+  lastIp: { type: String, default: '' },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+});
+
+let User, Order, Transaction, AdminSession, UserSession, DepositRequest, DepositIntent, SupportTicket, TopixLog, AuditLog, Game, Setting, Coupon, ApiKey;
 try {
   User = mongoose.model('User', UserSchema);
   Order = mongoose.model('Order', OrderSchema);
@@ -340,6 +364,7 @@ try {
   Game = mongoose.model('Game', GameSchema);
   Setting = mongoose.model('Setting', SettingSchema);
   Coupon = mongoose.model('Coupon', CouponSchema);
+  ApiKey = mongoose.model('ApiKey', ApiKeySchema);
 } catch (e) {
   User = mongoose.model('User');
   Order = mongoose.model('Order');
@@ -354,6 +379,7 @@ try {
   Game = mongoose.model('Game');
   Setting = mongoose.model('Setting');
   Coupon = mongoose.model('Coupon');
+  ApiKey = mongoose.model('ApiKey');
 }
 
 // Clean empty baseline structure if offline (no dummy users, fake transactions, or dummy games)
@@ -369,6 +395,7 @@ const INITIAL_FALLBACK_DATA = {
   deposit_intents: [],
   support_tickets: [],
   coupons: [],
+  api_keys: [],
   audit_logs: [],
   settings: {}
 };
@@ -954,6 +981,12 @@ class DatabaseManager {
       apiLatency: order.apiLatency || '0.9s',
       txHash: order.txHash || null,
       refunded: Boolean(order.refunded),
+      externalRef: order.externalRef || null,
+      viaApi: Boolean(order.viaApi),
+      apiKeyId: order.apiKeyId || null,
+      webhookUrl: order.webhookUrl || null,
+      webhookSecret: order.webhookSecret || null,
+      webhookDeliveredAt: order.webhookDeliveredAt || null,
       deliverySteps: order.deliverySteps || [],
       createdAt: order.createdAt ? new Date(order.createdAt) : new Date(),
       updatedAt: order.updatedAt ? new Date(order.updatedAt) : new Date()
@@ -997,6 +1030,21 @@ class DatabaseManager {
       o.orderId.toUpperCase() === q.toUpperCase() ||
       (o.reference && o.reference.toUpperCase() === q.toUpperCase()) ||
       (o.topixOrderId && o.topixOrderId.toUpperCase() === q.toUpperCase())
+    ) || null;
+  }
+
+  async getOrderByExternalRef(userId, externalRef) {
+    const cleanRef = String(externalRef || '').trim();
+    if (!userId || !cleanRef) return null;
+    if (this.isMongoConnected) {
+      try {
+        return await Order.findOne({ userId, externalRef: cleanRef }).lean();
+      } catch (e) {
+        console.error('[MongoDB] getOrderByExternalRef error:', e.message);
+      }
+    }
+    return (this.localData.orders || []).find(
+      o => o.userId === userId && o.externalRef === cleanRef
     ) || null;
   }
 
@@ -3260,6 +3308,208 @@ class DatabaseManager {
     }
     return t || null;
   }
+
+  // ==================== RESELLER / DEVELOPER API KEYS ====================
+  _sanitizeApiKey(doc, { includeRawKey = false } = {}) {
+    if (!doc) return null;
+    const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+    delete obj.keyHash;
+    if (!includeRawKey) {
+      delete obj.rawKey;
+    }
+    delete obj._id;
+    delete obj.__v;
+    return obj;
+  }
+
+  async createUserApiKey(userId, { label = 'Default API Key', allowedIps = [], webhookUrl = '' } = {}) {
+    if (!userId) throw new Error('User ID is required');
+    const existing = await this.listUserApiKeys(userId);
+    if (existing.length >= 5) {
+      throw new Error('Maximum of 5 API keys allowed per account. Revoke an unused key first.');
+    }
+
+    const rawKey = `tz_live_${crypto.randomBytes(20).toString('hex')}`;
+    const keyHash = hashApiKey(rawKey);
+    const keyPrefix = `${rawKey.slice(0, 14)}...${rawKey.slice(-6)}`;
+    const webhookSecret = `whsec_${crypto.randomBytes(16).toString('hex')}`;
+    const doc = {
+      id: `KEY-${crypto.randomBytes(5).toString('hex').toUpperCase()}`,
+      userId,
+      label: String(label || 'Default API Key').trim().slice(0, 60) || 'Default API Key',
+      keyHash,
+      keyPrefix,
+      rawKey,
+      isActive: true,
+      allowedIps: normalizeAllowedIps(allowedIps),
+      webhookUrl: String(webhookUrl || '').trim().slice(0, 400),
+      webhookSecret,
+      requestCount: 0,
+      lastUsedAt: null,
+      lastIp: '',
+      createdAt: new Date(),
+      updatedAt: new Date()
+    };
+
+    if (this.isMongoConnected) {
+      const created = await ApiKey.create(doc);
+      return { apiKey: rawKey, keyMeta: this._sanitizeApiKey(created, { includeRawKey: true }) };
+    }
+    if (!this.localData.api_keys) this.localData.api_keys = [];
+    this.localData.api_keys.unshift({
+      ...doc,
+      createdAt: doc.createdAt.toISOString(),
+      updatedAt: doc.updatedAt.toISOString()
+    });
+    this.saveLocalFallback(this.localData);
+    return { apiKey: rawKey, keyMeta: this._sanitizeApiKey(doc, { includeRawKey: true }) };
+  }
+
+  async listUserApiKeys(userId) {
+    if (!userId) return [];
+    if (this.isMongoConnected) {
+      try {
+        const list = await ApiKey.find({ userId }).sort({ createdAt: -1 }).lean();
+        return list.map(k => this._sanitizeApiKey(k, { includeRawKey: true }));
+      } catch (e) {
+        console.error('[MongoDB] listUserApiKeys error:', e.message);
+      }
+    }
+    return (this.localData.api_keys || [])
+      .filter(k => k.userId === userId)
+      .map(k => this._sanitizeApiKey(k, { includeRawKey: true }));
+  }
+
+  async listAllApiKeys() {
+    if (this.isMongoConnected) {
+      try {
+        const list = await ApiKey.find({}).sort({ createdAt: -1 }).lean();
+        return list.map(k => this._sanitizeApiKey(k));
+      } catch (e) {
+        console.error('[MongoDB] listAllApiKeys error:', e.message);
+      }
+    }
+    return (this.localData.api_keys || []).map(k => this._sanitizeApiKey(k));
+  }
+
+  async updateUserApiKey(keyId, ownerUserId = null, patch = {}) {
+    if (!keyId) return null;
+    const updates = { updatedAt: new Date() };
+    let newRawKey = null;
+
+    if (patch.label !== undefined) {
+      updates.label = String(patch.label || 'API Key').trim().slice(0, 60) || 'API Key';
+    }
+    if (patch.isActive !== undefined) {
+      updates.isActive = Boolean(patch.isActive);
+    }
+    if (patch.allowedIps !== undefined) {
+      updates.allowedIps = normalizeAllowedIps(patch.allowedIps);
+    }
+    if (patch.webhookUrl !== undefined) {
+      updates.webhookUrl = String(patch.webhookUrl || '').trim().slice(0, 400);
+    }
+    if (patch.regenerateKey) {
+      newRawKey = `tz_live_${crypto.randomBytes(20).toString('hex')}`;
+      updates.keyHash = hashApiKey(newRawKey);
+      updates.keyPrefix = `${newRawKey.slice(0, 14)}...${newRawKey.slice(-6)}`;
+      updates.rawKey = newRawKey;
+    }
+    if (patch.regenerateWebhookSecret) {
+      updates.webhookSecret = `whsec_${crypto.randomBytes(16).toString('hex')}`;
+    }
+
+    const includeRawKey = Boolean(ownerUserId);
+    if (this.isMongoConnected) {
+      try {
+        const query = ownerUserId ? { id: keyId, userId: ownerUserId } : { id: keyId };
+        const updated = await ApiKey.findOneAndUpdate(
+          query,
+          { $set: updates },
+          { returnDocument: 'after' }
+        ).lean();
+        if (!updated) return null;
+        return { keyMeta: this._sanitizeApiKey(updated, { includeRawKey }), apiKey: newRawKey };
+      } catch (e) {
+        console.error('[MongoDB] updateUserApiKey error:', e.message);
+      }
+    }
+
+    const list = this.localData.api_keys || [];
+    const idx = list.findIndex(k => k.id === keyId && (!ownerUserId || k.userId === ownerUserId));
+    if (idx === -1) return null;
+    list[idx] = { ...list[idx], ...updates, updatedAt: new Date().toISOString() };
+    this.saveLocalFallback(this.localData);
+    return { keyMeta: this._sanitizeApiKey(list[idx], { includeRawKey }), apiKey: newRawKey };
+  }
+
+  async revokeUserApiKey(keyId, ownerUserId = null) {
+    if (!keyId) return false;
+    if (this.isMongoConnected) {
+      try {
+        const query = ownerUserId ? { id: keyId, userId: ownerUserId } : { id: keyId };
+        const res = await ApiKey.deleteOne(query);
+        return Boolean(res && res.deletedCount > 0);
+      } catch (e) {
+        console.error('[MongoDB] revokeUserApiKey error:', e.message);
+      }
+    }
+    const before = (this.localData.api_keys || []).length;
+    this.localData.api_keys = (this.localData.api_keys || []).filter(
+      k => !(k.id === keyId && (!ownerUserId || k.userId === ownerUserId))
+    );
+    const removed = this.localData.api_keys.length < before;
+    if (removed) this.saveLocalFallback(this.localData);
+    return removed;
+  }
+
+  async findApiKeyByRawKey(rawKey) {
+    const clean = String(rawKey || '').trim();
+    if (!clean.startsWith('tz_live_')) return null;
+    const keyHash = hashApiKey(clean);
+    if (this.isMongoConnected) {
+      try {
+        const doc = await ApiKey.findOne({ keyHash }).lean();
+        if (doc) return doc;
+      } catch (e) {
+        console.error('[MongoDB] findApiKeyByRawKey error:', e.message);
+      }
+    }
+    return (this.localData.api_keys || []).find(k => k.keyHash === keyHash) || null;
+  }
+
+  async touchApiKeyUsage(keyId, ip = '') {
+    if (!keyId) return;
+    const now = new Date();
+    if (this.isMongoConnected) {
+      ApiKey.updateOne(
+        { id: keyId },
+        { $set: { lastUsedAt: now, lastIp: String(ip || '').slice(0, 64) }, $inc: { requestCount: 1 } }
+      ).catch(() => {});
+      return;
+    }
+    const hit = (this.localData.api_keys || []).find(k => k.id === keyId);
+    if (hit) {
+      hit.lastUsedAt = now.toISOString();
+      hit.lastIp = String(ip || '').slice(0, 64);
+      hit.requestCount = (Number(hit.requestCount) || 0) + 1;
+      this.saveLocalFallback(this.localData);
+    }
+  }
+}
+
+function hashApiKey(rawKey) {
+  return crypto.createHash('sha256').update(String(rawKey || '')).digest('hex');
+}
+
+function normalizeAllowedIps(input) {
+  const arr = Array.isArray(input)
+    ? input
+    : String(input || '').split(/[\s,;]+/);
+  const cleaned = arr
+    .map(ip => String(ip || '').trim().replace(/^::ffff:/i, ''))
+    .filter(ip => Boolean(ip) && /^[0-9a-fA-F.:/]{3,45}$/.test(ip));
+  return Array.from(new Set(cleaned)).slice(0, 20);
 }
 
 function normalizeRawRate(val, fallback = 0.99) {
