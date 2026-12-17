@@ -348,13 +348,150 @@ function resolveStoreCategory(rawCategory, customCategories = []) {
 const topixHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 25, keepAliveMsecs: 30000 });
 const topixHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 25, keepAliveMsecs: 30000 });
 
+// Real-Time In-Memory Topix API Call Monitor (tracks rate limits, timeouts, errors, and latency)
+const TOPIX_MONITOR_HISTORY_LIMIT = 20;
+const topixMonitorState = {
+  counts: { total: 0, ok: 0, rateLimited: 0, errors: 0, warnings: 0 },
+  lastCall: null,
+  lastRateLimit: null,
+  lastIssue: null,
+  recentCalls: []
+};
+
+function sanitizeTopixMonitorMessage(rawMsg) {
+  let text = String(rawMsg || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (TOPIX_CONFIG.apiKey && text.includes(TOPIX_CONFIG.apiKey)) {
+    text = text.split(TOPIX_CONFIG.apiKey).join('[REDACTED]');
+  }
+  return text.slice(0, 220);
+}
+
+function recordTopixApiCall({ endpoint, val, httpStatus = null, retryAfterSec = null, durationMs = 0 }) {
+  const apiCode = (val && val.code !== undefined && val.code !== null) ? Number(val.code) : null;
+  const effectiveHttp = httpStatus !== null ? Number(httpStatus) : (Number.isFinite(apiCode) ? apiCode : null);
+  const msg = sanitizeTopixMonitorMessage((val && (val.message || val.error || val.detail)) || '');
+  const rawStatus = String((val && val.status) || '').toLowerCase();
+
+  const isRateLimited =
+    effectiveHttp === 429 ||
+    apiCode === 429 ||
+    /rate\s*limit|too\s*many|throttle/i.test(msg);
+
+  const isTimeout =
+    !isRateLimited &&
+    (effectiveHttp === 504 || apiCode === 504 || /timed out|timeout|ETIMEDOUT|ESOCKETTIMEDOUT/i.test(msg));
+
+  const isGatewayOrAuthError =
+    !isRateLimited &&
+    !isTimeout &&
+    (
+      effectiveHttp >= 500 ||
+      (Number.isFinite(apiCode) && apiCode >= 500) ||
+      effectiveHttp === 401 ||
+      effectiveHttp === 403 ||
+      apiCode === 401 ||
+      apiCode === 403 ||
+      /invalid.*api.*key|unauthorized|forbidden|ip.*whitelist|ECONNREFUSED|ENOTFOUND|ECONNRESET|socket hang up/i.test(msg)
+    );
+
+  const isClientReject =
+    !isRateLimited &&
+    !isTimeout &&
+    !isGatewayOrAuthError &&
+    (
+      (Number.isFinite(effectiveHttp) && effectiveHttp >= 400) ||
+      (Number.isFinite(apiCode) && apiCode >= 400) ||
+      rawStatus === 'error' ||
+      rawStatus === 'failed'
+    );
+
+  let status = 'ok';
+  if (isRateLimited) status = 'rate_limited';
+  else if (isTimeout) status = 'timeout';
+  else if (isGatewayOrAuthError) status = 'error';
+  else if (isClientReject) status = 'warn';
+
+  const entry = {
+    id: `tpx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    endpoint: String(endpoint || '/unknown'),
+    status,
+    httpStatus: Number.isFinite(effectiveHttp) ? effectiveHttp : null,
+    apiCode: Number.isFinite(apiCode) ? apiCode : null,
+    latencyMs: Math.max(0, Math.round(Number(durationMs) || 0)),
+    rateLimited: isRateLimited,
+    retryAfterSec: Number.isFinite(Number(retryAfterSec)) && Number(retryAfterSec) > 0 ? Number(retryAfterSec) : null,
+    message: msg || (status === 'ok' ? 'OK' : 'Upstream request issue')
+  };
+
+  topixMonitorState.counts.total += 1;
+  if (status === 'ok') topixMonitorState.counts.ok += 1;
+  else if (status === 'rate_limited') topixMonitorState.counts.rateLimited += 1;
+  else if (status === 'warn') topixMonitorState.counts.warnings += 1;
+  else topixMonitorState.counts.errors += 1;
+
+  topixMonitorState.lastCall = entry;
+  if (status === 'rate_limited') {
+    topixMonitorState.lastRateLimit = entry;
+    topixMonitorState.lastIssue = entry;
+  } else if (status === 'timeout' || status === 'error') {
+    topixMonitorState.lastIssue = entry;
+  }
+
+  topixMonitorState.recentCalls.unshift(entry);
+  if (topixMonitorState.recentCalls.length > TOPIX_MONITOR_HISTORY_LIMIT) {
+    topixMonitorState.recentCalls.length = TOPIX_MONITOR_HISTORY_LIMIT;
+  }
+}
+
+function getTopixMonitorSnapshot() {
+  const last = topixMonitorState.lastCall;
+  const lastRl = topixMonitorState.lastRateLimit;
+  let health = 'idle';
+  if (!TOPIX_CONFIG.apiKey) {
+    health = 'unconfigured';
+  } else if (last) {
+    const rlRecentlyActive = Boolean(
+      lastRl &&
+      (Date.now() - new Date(lastRl.timestamp).getTime()) < Math.max(60000, ((lastRl.retryAfterSec || 15) * 1000)) &&
+      (!last || last.status !== 'ok' || new Date(last.timestamp).getTime() <= new Date(lastRl.timestamp).getTime())
+    );
+    if (last.rateLimited || rlRecentlyActive) {
+      health = 'rate_limited';
+    } else if (last.status === 'timeout' || last.status === 'error') {
+      health = 'degraded';
+    } else {
+      health = 'healthy';
+    }
+  }
+  return {
+    configured: Boolean(TOPIX_CONFIG.apiKey),
+    health,
+    baseUrl: TOPIX_CONFIG.baseUrl,
+    counts: { ...topixMonitorState.counts },
+    lastCall: last,
+    lastRateLimit: lastRl,
+    lastIssue: topixMonitorState.lastIssue,
+    recentCalls: topixMonitorState.recentCalls.slice(0, 12),
+    serverTime: new Date().toISOString()
+  };
+}
+
 // Topix API Helper (Direct Server POST JSON over HTTPS with keep-alive + timeout)
 function topixPost(endpoint, payload, withKey = true, timeoutMs = 15000) {
   return new Promise((resolve) => {
+    const startedAt = Date.now();
     let settled = false;
-    const finish = (val) => {
+    const finish = (val, meta = {}) => {
       if (!settled) {
         settled = true;
+        recordTopixApiCall({
+          endpoint,
+          val,
+          httpStatus: meta.httpStatus ?? (val && val._httpStatus) ?? null,
+          retryAfterSec: meta.retryAfterSec ?? (val && val._retryAfterSec) ?? null,
+          durationMs: Date.now() - startedAt
+        });
         resolve(val);
       }
     };
@@ -1112,7 +1249,8 @@ app.get('/api/admin/overview', requireAdminAuth, async (req, res) => {
       databaseType: db.isMongoConnected ? 'MongoDB Atlas' : 'Local Fallback'
     },
     recentOrders: recentOrdersData.orders,
-    recentLogs
+    recentLogs,
+    topixMonitor: getTopixMonitorSnapshot()
   });
 });
 
@@ -1151,13 +1289,45 @@ app.get('/api/admin/telemetry', requireAdminAuth, async (req, res) => {
           pingMs: topixPingMs,
           baseUrl: TOPIX_CONFIG.baseUrl,
           domain: TOPIX_CONFIG.domain,
-          prefix: TOPIX_CONFIG.prefix
+          prefix: TOPIX_CONFIG.prefix,
+          monitor: getTopixMonitorSnapshot()
         }
       }
     });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
+});
+
+// 3C. Lightweight Live Topix API Call Status Poll (no upstream ping spam) & On-Demand Ping Test
+app.get('/api/admin/topix/live-status', requireAdminAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    success: true,
+    monitor: getTopixMonitorSnapshot()
+  });
+});
+
+app.post('/api/admin/topix/ping', requireAdminAuth, async (req, res) => {
+  if (!TOPIX_CONFIG.apiKey) {
+    return res.status(400).json({
+      success: false,
+      error: 'TOPIX_API_KEY is not configured on this server',
+      monitor: getTopixMonitorSnapshot()
+    });
+  }
+  const start = Date.now();
+  const bal = await topix.getBalance();
+  const pingMs = Date.now() - start;
+  const monitor = getTopixMonitorSnapshot();
+  const ok = Boolean(bal && bal.balance !== undefined);
+  res.json({
+    success: ok,
+    pingMs,
+    balance: ok ? Number(bal.balance) : null,
+    message: ok ? `Topix responded in ${pingMs}ms` : ((bal && bal.message) || 'Topix ping failed'),
+    monitor
+  });
 });
 
 // 4. Admin Orders List with Filtering & Search

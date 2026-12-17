@@ -46,6 +46,7 @@ export default function AdminPage() {
   const [overviewStats, setOverviewStats] = useState(null);
   const [recentOrders, setRecentOrders] = useState([]);
   const [telemetry, setTelemetry] = useState(null);
+  const [topixMonitor, setTopixMonitor] = useState(null);
 
   // Order Inspector / Status modal shared across Overview & Orders
   const [inspectedOrderDetail, setInspectedOrderDetail] = useState(null);
@@ -68,6 +69,7 @@ export default function AdminPage() {
         const res = await adminRequest('/api/admin/telemetry', {}, { onUnauthorized: handleUnauthorized });
         if (res.success && res.telemetry) {
           setTelemetry(res.telemetry);
+          if (res.telemetry?.topix?.monitor) setTopixMonitor(res.telemetry.topix.monitor);
           if (manual) showToast('✓ Live store performance refreshed!', 'pink');
         }
       } catch {
@@ -77,6 +79,31 @@ export default function AdminPage() {
     [handleUnauthorized, showToast]
   );
 
+  const loadTopixLiveStatus = useCallback(async () => {
+    try {
+      const res = await adminRequest('/api/admin/topix/live-status', {}, { onUnauthorized: handleUnauthorized });
+      if (res?.success && res.monitor) {
+        setTopixMonitor(res.monitor);
+      }
+    } catch {
+      // Ignore silent poll errors
+    }
+  }, [handleUnauthorized]);
+
+  const handlePingTopix = useCallback(async () => {
+    try {
+      const res = await adminRequest('/api/admin/topix/ping', { method: 'POST' }, { onUnauthorized: handleUnauthorized });
+      if (res?.monitor) setTopixMonitor(res.monitor);
+      if (res?.success) {
+        showToast(`✓ Topix API live (${res.pingMs}ms)`, 'pink');
+      } else {
+        showToast(res?.message || res?.error || 'Topix ping reported an issue', 'error');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Topix test request failed', 'error');
+    }
+  }, [handleUnauthorized, showToast]);
+
   const loadOverview = useCallback(async () => {
     loadTelemetry(false);
     try {
@@ -84,6 +111,7 @@ export default function AdminPage() {
       if (res.success) {
         setOverviewStats(res.stats);
         setRecentOrders(res.recentOrders || []);
+        if (res.topixMonitor) setTopixMonitor(res.topixMonitor);
       }
     } catch {
       // Handled via unauthorized
@@ -280,8 +308,11 @@ export default function AdminPage() {
                 <AdminOverviewTab
                   overviewStats={overviewStats}
                   telemetry={telemetry}
+                  topixMonitor={topixMonitor}
                   recentOrders={recentOrders}
                   onRefreshTelemetry={() => loadTelemetry(true)}
+                  onRefreshTopixStatus={loadTopixLiveStatus}
+                  onPingTopix={handlePingTopix}
                   onViewAllOrders={() => setActiveTab('orders')}
                   onInspectOrder={inspectOrder}
                   onOpenStatus={(oid) => {
