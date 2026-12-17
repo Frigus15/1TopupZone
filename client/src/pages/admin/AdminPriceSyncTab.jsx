@@ -46,6 +46,7 @@ export default function AdminPriceSyncTab({
   const [priceSyncMonitor, setPriceSyncMonitor] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
   const [fetchDetails, setFetchDetails] = useState([]);
+  const [showSyncDetails, setShowSyncDetails] = useState(false);
 
   useEffect(() => {
     if (initialScope) setScope(initialScope);
@@ -496,18 +497,18 @@ export default function AdminPriceSyncTab({
         </div>
       </div>
 
-      {/* Price Sync Live Progress & Topix API Response (Isolated from Overview) */}
-      <div className="admin-card">
-        <div className="admin-card-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-            <h3 style={{ margin: 0 }}>⚡ Price Sync Live Progress &amp; Topix Response</h3>
+      {/* Price Sync Live Progress & Topix API Response (Compact, Isolated from Overview) */}
+      <div className="admin-card" style={{ padding: '0.85rem 1.05rem' }}>
+        <div className="admin-card-head" style={{ marginBottom: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0, fontSize: '0.96rem' }}>⚡ Price Sync Live Progress &amp; Topix Response</h3>
             <span
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                padding: '0.2rem 0.6rem',
+                padding: '0.16rem 0.55rem',
                 borderRadius: 9999,
-                fontSize: '0.73rem',
+                fontSize: '0.71rem',
                 fontWeight: 700,
                 background: syncProgress?.running
                   ? 'rgba(5, 150, 105, 0.14)'
@@ -541,121 +542,123 @@ export default function AdminPriceSyncTab({
                 ? '🟡 Unconfigured'
                 : '⚪ Idle'}
             </span>
+            <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+              Calls: <strong>{priceSyncMonitor?.counts?.total ?? 0}</strong> (
+              <span style={{ color: '#059669' }}>{priceSyncMonitor?.counts?.ok ?? 0} OK</span>
+              {(priceSyncMonitor?.counts?.rateLimited || 0) > 0 ? (
+                <> • <span style={{ color: '#D97706' }}>{priceSyncMonitor.counts.rateLimited} 429</span></>
+              ) : null}
+              {(priceSyncMonitor?.counts?.errors || 0) > 0 ? (
+                <> • <span style={{ color: '#DC2626' }}>{priceSyncMonitor.counts.errors} Err</span></>
+              ) : null}
+              ) • 2s pacing
+            </span>
           </div>
-          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+            {fetchDetails.length > 0 && (
+              <button
+                type="button"
+                className="action-btn-sm"
+                onClick={() => setShowSyncDetails((v) => !v)}
+              >
+                {showSyncDetails ? `▲ Hide Games (${fetchDetails.length})` : `▼ Games (${fetchDetails.length})`}
+              </button>
+            )}
             <button type="button" className="action-btn-sm" onClick={refreshLivePriceSyncStatus}>
-              🔄 Refresh Progress
+              🔄
             </button>
           </div>
         </div>
 
-        {/* Active / Latest Progress Bar showing currently syncing game and % completed */}
+        {/* Compact Progress Bar */}
         {(syncProgress?.running || (syncProgress?.totalGames || 0) > 0) && (
           <div
             style={{
-              padding: '0.75rem 0.9rem',
-              borderRadius: 10,
-              marginBottom: '0.8rem',
-              background: 'rgba(20, 66, 52, 0.05)',
-              border: '1px solid rgba(20, 66, 52, 0.12)',
+              padding: '0.5rem 0.7rem',
+              borderRadius: 8,
+              marginBottom: '0.5rem',
+              background: 'rgba(20, 66, 52, 0.04)',
+              border: '1px solid rgba(20, 66, 52, 0.1)',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: 6, fontSize: '0.82rem' }}>
-              <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: 4, fontSize: '0.76rem' }}>
+              <span>
                 {syncProgress.running ? (
                   <>
-                    <strong>Syncing Now:</strong>{' '}
+                    <strong>Syncing:</strong>{' '}
                     <span style={{ color: 'var(--forest-green)', fontWeight: 700 }}>
                       {syncProgress.currentGameName || syncProgress.currentGameCode || 'Preparing...'}
                     </span>
-                    {syncProgress.currentGameCode ? (
-                      <code className="mono" style={{ marginLeft: 6, fontSize: '0.74rem' }}>({syncProgress.currentGameCode})</code>
-                    ) : null}
+                    {syncProgress.currentGameCode ? <code className="mono" style={{ marginLeft: 4 }}>({syncProgress.currentGameCode})</code> : null}
+                    {syncProgress.waitNote ? <span style={{ color: 'var(--text-muted)' }}> — {syncProgress.waitNote}</span> : null}
                   </>
                 ) : (
                   <>
-                    <strong>Last Price Sync:</strong>{' '}
-                    <span style={{ color: 'var(--forest-green)', fontWeight: 700 }}>
-                      {syncProgress.phase === 'error' ? 'Failed' : 'Completed'}
-                    </span>
+                    <strong>Last Sync:</strong> {syncProgress.phase === 'error' ? 'Failed' : 'Done'}
+                    {syncProgress.waitNote ? <span style={{ color: 'var(--text-muted)' }}> — {syncProgress.waitNote}</span> : null}
                   </>
                 )}
-              </div>
-              <div style={{ fontWeight: 800, color: 'var(--forest-green)' }}>
-                {syncProgress.completedGames || 0} / {syncProgress.totalGames || 0} games ({syncProgress.percent || 0}%)
-              </div>
+              </span>
+              <strong style={{ color: 'var(--forest-green)', whiteSpace: 'nowrap' }}>
+                {syncProgress.completedGames || 0}/{syncProgress.totalGames || 0} ({syncProgress.percent || 0}%)
+              </strong>
             </div>
-            <div
-              style={{
-                width: '100%',
-                height: 10,
-                borderRadius: 9999,
-                background: 'rgba(20, 66, 52, 0.12)',
-                overflow: 'hidden',
-                marginBottom: 6,
-              }}
-            >
+            <div style={{ width: '100%', height: 6, borderRadius: 9999, background: 'rgba(20, 66, 52, 0.12)', overflow: 'hidden' }}>
               <div
                 style={{
                   width: `${Math.min(100, Math.max(0, Number(syncProgress.percent) || 0))}%`,
                   height: '100%',
                   borderRadius: 9999,
-                  background: syncProgress.phase === 'error'
-                    ? '#DC2626'
-                    : syncProgress.running
-                    ? 'linear-gradient(90deg, #059669, #EC4899)'
-                    : '#059669',
+                  background: syncProgress.phase === 'error' ? '#DC2626' : syncProgress.running ? 'linear-gradient(90deg, #059669, #EC4899)' : '#059669',
                   transition: 'width 0.35s ease',
                 }}
               />
             </div>
-            {syncProgress.waitNote && (
-              <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                {syncProgress.waitNote}
-              </div>
-            )}
           </div>
         )}
-
-        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.77rem', color: 'var(--text-muted)', marginBottom: '0.7rem' }}>
-          <span>Price Sync Calls: <strong style={{ color: 'var(--forest-green)' }}>{priceSyncMonitor?.counts?.total ?? 0}</strong></span>
-          <span>• OK: <strong style={{ color: '#059669' }}>{priceSyncMonitor?.counts?.ok ?? 0}</strong></span>
-          <span>• Rate Limits (429): <strong style={{ color: (priceSyncMonitor?.counts?.rateLimited || 0) > 0 ? '#D97706' : 'inherit' }}>{priceSyncMonitor?.counts?.rateLimited ?? 0}</strong></span>
-          <span>• Errors: <strong style={{ color: (priceSyncMonitor?.counts?.errors || 0) > 0 ? '#DC2626' : 'inherit' }}>{priceSyncMonitor?.counts?.errors ?? 0}</strong></span>
-          <span>• Pacing: <strong>2.0s gap between games</strong></span>
-          {autoSyncMeta?.lastStatus && (
-            <span>• Scheduler: <strong>{autoSyncMeta.lastStatus}</strong></span>
-          )}
-        </div>
 
         {autoSyncMeta?.lastError && (
           <div
             style={{
-              padding: '0.55rem 0.8rem',
+              padding: '0.4rem 0.65rem',
               borderRadius: 8,
-              marginBottom: '0.75rem',
+              marginBottom: '0.5rem',
               background: autoSyncMeta.lastStatus === 'rate_limited' ? 'rgba(217, 119, 6, 0.12)' : 'rgba(220, 38, 38, 0.1)',
               border: `1px solid ${autoSyncMeta.lastStatus === 'rate_limited' ? 'rgba(217, 119, 6, 0.35)' : 'rgba(220, 38, 38, 0.3)'}`,
               color: autoSyncMeta.lastStatus === 'rate_limited' ? '#92400E' : '#991B1B',
-              fontSize: '0.79rem',
+              fontSize: '0.75rem',
               fontWeight: 600,
             }}
           >
-            ⚠️ Scheduler Issue: {autoSyncMeta.lastError}
+            ⚠️ {autoSyncMeta.lastError}
           </div>
         )}
 
-        {fetchDetails.length > 0 ? (
-          <div className="admin-table-wrap" style={{ marginBottom: (priceSyncMonitor?.recentCalls?.length || syncProgress?.recentReports?.length) ? '0.85rem' : 0 }}>
-            <table className="admin-table">
+        {/* Always surface any failed/rate-limited games inline in 1 compact bar even when full table is collapsed */}
+        {(() => {
+          const failedOnly = fetchDetails.filter((d) => d.status !== 'ok');
+          if (!showSyncDetails && failedOnly.length > 0) {
+            return (
+              <div style={{ fontSize: '0.74rem', color: '#991B1B', marginBottom: '0.45rem' }}>
+                <strong>Failed ({failedOnly.length}):</strong>{' '}
+                {failedOnly.map((f) => `${f.code} (${f.message})`).join(' • ')}
+              </div>
+            );
+          }
+          return null;
+        })()}
+
+        {showSyncDetails && fetchDetails.length > 0 && (
+          <div className="admin-table-wrap" style={{ maxHeight: 190, overflowY: 'auto', marginBottom: '0.5rem' }}>
+            <table className="admin-table" style={{ fontSize: '0.74rem' }}>
               <thead>
                 <tr>
-                  <th>Game</th>
-                  <th>Topix Code</th>
-                  <th>Status</th>
-                  <th>Code</th>
-                  <th>Latency</th>
-                  <th>Topix Response / Issue</th>
+                  <th style={{ padding: '0.35rem 0.5rem' }}>Game</th>
+                  <th style={{ padding: '0.35rem 0.5rem' }}>Code</th>
+                  <th style={{ padding: '0.35rem 0.5rem' }}>Status</th>
+                  <th style={{ padding: '0.35rem 0.5rem' }}>HTTP</th>
+                  <th style={{ padding: '0.35rem 0.5rem' }}>ms</th>
+                  <th style={{ padding: '0.35rem 0.5rem' }}>Response</th>
                 </tr>
               </thead>
               <tbody>
@@ -664,28 +667,28 @@ export default function AdminPriceSyncTab({
                   const isRl = d.status === 'rate_limited' || d.rateLimited;
                   return (
                     <tr key={`${d.code}_${idx}`}>
-                      <td style={{ fontSize: '0.78rem', fontWeight: 600 }}>{d.gameName || d.code}</td>
-                      <td><code className="mono" style={{ fontWeight: 700 }}>{d.code}</code></td>
-                      <td>
+                      <td style={{ padding: '0.28rem 0.5rem', fontWeight: 600 }}>{d.gameName || d.code}</td>
+                      <td style={{ padding: '0.28rem 0.5rem' }}><code className="mono">{d.code}</code></td>
+                      <td style={{ padding: '0.28rem 0.5rem' }}>
                         <span
                           style={{
                             display: 'inline-block',
-                            padding: '0.15rem 0.45rem',
-                            borderRadius: 6,
-                            fontSize: '0.7rem',
+                            padding: '0.1rem 0.38rem',
+                            borderRadius: 5,
+                            fontSize: '0.67rem',
                             fontWeight: 800,
                             background: isOk ? 'rgba(5, 150, 105, 0.12)' : isRl ? 'rgba(217, 119, 6, 0.16)' : 'rgba(220, 38, 38, 0.14)',
                             color: isOk ? '#065F46' : isRl ? '#92400E' : '#991B1B',
                           }}
                         >
-                          {isOk ? 'OK' : isRl ? 'RATE LIMIT' : 'ERROR'}
+                          {isOk ? 'OK' : isRl ? '429' : 'ERR'}
                         </span>
                       </td>
-                      <td className="mono" style={{ fontSize: '0.75rem' }}>{d.httpStatus ?? d.apiCode ?? '—'}</td>
-                      <td style={{ fontSize: '0.76rem' }}>{d.latencyMs ?? 0}ms</td>
-                      <td style={{ fontSize: '0.77rem', color: isOk ? 'var(--text-muted)' : isRl ? '#92400E' : '#991B1B' }}>
+                      <td className="mono" style={{ padding: '0.28rem 0.5rem' }}>{d.httpStatus ?? d.apiCode ?? '—'}</td>
+                      <td style={{ padding: '0.28rem 0.5rem' }}>{d.latencyMs ?? 0}</td>
+                      <td style={{ padding: '0.28rem 0.5rem', color: isOk ? 'var(--text-muted)' : isRl ? '#92400E' : '#991B1B' }}>
                         {d.message || '—'}
-                        {d.retryAfterSec ? ` (Retry ~${d.retryAfterSec}s)` : ''}
+                        {d.retryAfterSec ? ` (${d.retryAfterSec}s)` : ''}
                       </td>
                     </tr>
                   );
@@ -693,42 +696,36 @@ export default function AdminPriceSyncTab({
               </tbody>
             </table>
           </div>
-        ) : null}
+        )}
 
         {(priceSyncMonitor?.recentCalls || []).length > 0 ? (
-          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-            <strong style={{ display: 'block', marginBottom: 4, color: 'var(--forest-green)' }}>
-              Latest 3 Topix Price Sync API Responses:
-            </strong>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {(priceSyncMonitor.recentCalls || []).slice(0, 3).map((c) => (
-                <div
-                  key={c.id}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    gap: '0.6rem',
-                    flexWrap: 'wrap',
-                    padding: '0.35rem 0.6rem',
-                    borderRadius: 8,
-                    background: c.status === 'ok' ? 'rgba(20, 66, 52, 0.04)' : c.rateLimited ? 'rgba(217, 119, 6, 0.12)' : 'rgba(220, 38, 38, 0.09)',
-                  }}
-                >
-                  <span>
-                    <code className="mono">{c.endpoint}</code> •{' '}
-                    <strong style={{ color: c.status === 'ok' ? '#059669' : c.rateLimited ? '#D97706' : '#DC2626' }}>
-                      {c.status.toUpperCase()} {c.httpStatus ?? c.apiCode ?? ''}
-                    </strong>{' '}
-                    ({c.latencyMs}ms) — {c.message}
-                  </span>
-                  <span style={{ whiteSpace: 'nowrap' }}>{new Date(c.timestamp).toLocaleTimeString()}</span>
-                </div>
-              ))}
-            </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+            {(priceSyncMonitor.recentCalls || []).slice(0, 3).map((c) => (
+              <div
+                key={c.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  flexWrap: 'wrap',
+                  padding: '0.24rem 0.55rem',
+                  borderRadius: 6,
+                  background: c.status === 'ok' ? 'rgba(20, 66, 52, 0.04)' : c.rateLimited ? 'rgba(217, 119, 6, 0.12)' : 'rgba(220, 38, 38, 0.09)',
+                }}
+              >
+                <span>
+                  <strong style={{ color: c.status === 'ok' ? '#059669' : c.rateLimited ? '#D97706' : '#DC2626' }}>
+                    {c.status.toUpperCase()} {c.httpStatus ?? c.apiCode ?? ''}
+                  </strong>{' '}
+                  • {c.latencyMs}ms — {c.message}
+                </span>
+                <span style={{ whiteSpace: 'nowrap' }}>{new Date(c.timestamp).toLocaleTimeString()}</span>
+              </div>
+            ))}
           </div>
         ) : (
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: 0 }}>
-            Run &ldquo;🔍 Fetch &amp; Preview&rdquo;, &ldquo;Sync &amp; Apply Live&rdquo;, or &ldquo;💾 Save &amp; Run Now&rdquo; to track the live syncing game, % completed, and latest 3 Topix Price Sync responses here.
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.76rem', margin: 0 }}>
+            Live syncing game, % completed, and latest 3 Topix Price Sync responses appear here when syncing.
           </p>
         )}
       </div>
