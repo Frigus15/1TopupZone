@@ -139,11 +139,15 @@ export default function AdminPriceSyncTab({
           setAutoSyncMeta(settingsRes.autoSync);
           setAutoEnabled(Boolean(settingsRes.autoSync.enabled));
           if (settingsRes.autoSync.intervalMinutes) setIntervalMinutes(Number(settingsRes.autoSync.intervalMinutes));
-          if (Array.isArray(settingsRes.autoSync.lastSummary?.fetchDetails)) {
-            setFetchDetails(settingsRes.autoSync.lastSummary.fetchDetails);
+          const summary = settingsRes.autoSync.lastSummary || {};
+          if (Array.isArray(summary.fetchDetails)) {
+            setFetchDetails(summary.fetchDetails);
           }
-          if (Array.isArray(settingsRes.autoSync.lastSummary?.unsuccessfulGames)) {
-            setUnsuccessfulGames(settingsRes.autoSync.lastSummary.unsuccessfulGames);
+          const summaryIssues = Array.isArray(summary.unsuccessfulGames) && summary.unsuccessfulGames.length > 0
+            ? summary.unsuccessfulGames
+            : (Array.isArray(summary.failedDetails) ? summary.failedDetails : []);
+          if (summaryIssues.length > 0) {
+            setUnsuccessfulGames(summaryIssues);
           }
           lastRunRef.current = settingsRes.autoSync.lastRunAt || null;
         }
@@ -152,8 +156,11 @@ export default function AdminPriceSyncTab({
         }
         if (settingsRes.priceSyncProgress) {
           setSyncProgress(settingsRes.priceSyncProgress);
-          if (Array.isArray(settingsRes.priceSyncProgress.unsuccessfulGames) && settingsRes.priceSyncProgress.unsuccessfulGames.length > 0) {
-            setUnsuccessfulGames(settingsRes.priceSyncProgress.unsuccessfulGames);
+          const progIssues = Array.isArray(settingsRes.priceSyncProgress.unsuccessfulGames)
+            ? settingsRes.priceSyncProgress.unsuccessfulGames
+            : [];
+          if (progIssues.length > 0) {
+            setUnsuccessfulGames(progIssues);
           }
         }
       }
@@ -210,11 +217,15 @@ export default function AdminPriceSyncTab({
           const changed = res.autoSync.lastRunAt && res.autoSync.lastRunAt !== lastRunRef.current;
           lastRunRef.current = res.autoSync.lastRunAt || null;
           setAutoSyncMeta(res.autoSync);
-          if (Array.isArray(res.autoSync.lastSummary?.fetchDetails)) {
-            setFetchDetails(res.autoSync.lastSummary.fetchDetails);
+          const summary = res.autoSync.lastSummary || {};
+          if (Array.isArray(summary.fetchDetails)) {
+            setFetchDetails(summary.fetchDetails);
           }
-          if (Array.isArray(res.autoSync.lastSummary?.unsuccessfulGames)) {
-            setUnsuccessfulGames(res.autoSync.lastSummary.unsuccessfulGames);
+          const summaryIssues = Array.isArray(summary.unsuccessfulGames) && summary.unsuccessfulGames.length > 0
+            ? summary.unsuccessfulGames
+            : (Array.isArray(summary.failedDetails) ? summary.failedDetails : []);
+          if (summaryIssues.length > 0) {
+            setUnsuccessfulGames(summaryIssues);
           }
           if (changed) loadPreview({ live: false });
         }
@@ -658,9 +669,23 @@ export default function AdminPriceSyncTab({
         {/* Always show EVERY game that did not get full sync success */}
         {(() => {
           const liveFailedFetch = fetchDetails.filter((d) => d.status !== 'ok');
-          const nonSuccessList = (!syncProgress?.running && unsuccessfulGames.length > 0)
-            ? unsuccessfulGames
-            : liveFailedFetch;
+          const savedFailed = Array.isArray(autoSyncMeta?.lastSummary?.failedDetails)
+            ? autoSyncMeta.lastSummary.failedDetails
+            : [];
+          let nonSuccessList = liveFailedFetch;
+          if (!syncProgress?.running) {
+            const sourceList = unsuccessfulGames.length > 0
+              ? unsuccessfulGames
+              : (savedFailed.length >= liveFailedFetch.length ? savedFailed : liveFailedFetch);
+            const seen = new Set();
+            nonSuccessList = [];
+            for (const item of [...sourceList, ...liveFailedFetch]) {
+              const key = String(item.gameId || item.code || '').toLowerCase();
+              if (!key || seen.has(key)) continue;
+              seen.add(key);
+              nonSuccessList.push(item);
+            }
+          }
           if (nonSuccessList.length === 0) return null;
           return (
             <div style={{ marginBottom: '0.5rem' }}>

@@ -3246,11 +3246,16 @@ async function runLiveTopixRateSync({
         lastRunAt: syncResult.syncedAt,
         nextRunAt: nextRunMs ? new Date(nextRunMs).toISOString() : null,
         lastTrigger: trigger,
-        lastStatus: fetchResult.rateLimited
+        lastStatus: failedDetails.some(d => d.rateLimited)
           ? 'rate_limited'
           : (unsuccessfulGames.length === 0 || !live ? 'success' : (fetchResult.topixFetchedCount > 0 ? 'partial' : 'fallback_used')),
         lastError: detailedErr,
-        lastSummary: { ...summary, fetchDetails: (summary.fetchDetails || []).slice(0, 200), failedDetails: failedDetails.slice(0, 200), unsuccessfulGames: unsuccessfulGames.slice(0, 200) }
+        lastSummary: {
+          ...summary,
+          fetchDetails: summary.fetchDetails || [],
+          failedDetails,
+          unsuccessfulGames
+        }
       });
 
       await db.logAuditEvent({
@@ -3518,6 +3523,9 @@ app.get('/api/admin/price-sync/settings', requireAdminAuth, async (req, res) => 
     const resellerProfitPercent = await db.getSetting('resellerProfitPercent', Number(defaultProfitPercent));
     const smileCoinRate = await db.getSetting('smileCoinRate', 0);
     const autoSync = await getAutoSyncConfig();
+    if (autoSync?.lastSummary && !Array.isArray(autoSync.lastSummary.unsuccessfulGames) && Array.isArray(autoSync.lastSummary.failedDetails)) {
+      autoSync.lastSummary.unsuccessfulGames = autoSync.lastSummary.failedDetails;
+    }
     res.json({
       success: true,
       defaultProfitPercent: Number(defaultProfitPercent),
