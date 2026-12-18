@@ -365,7 +365,8 @@ function createTopixMonitorBucket() {
 }
 const topixMonitors = {
   overview: createTopixMonitorBucket(),
-  priceSync: createTopixMonitorBucket()
+  priceSync: createTopixMonitorBucket(),
+  catalogScan: createTopixMonitorBucket()
 };
 
 function sanitizeTopixMonitorMessage(rawMsg) {
@@ -591,8 +592,10 @@ const topix = {
   getBalance: async () => {
     return topixPost('/topix_api_balance', {}, true, 20000);
   },
-  getGamesData: async () => {
-    return topixPost('/topix_games_data', {}, true, 30000);
+  getGamesData: async (opts = {}) => {
+    return topixPost('/topix_games_data', {}, true, opts.timeoutMs || 30000, {
+      monitorGroup: opts.monitorGroup || 'overview'
+    });
   },
   getServerData: async (game) => {
     return topixPost('/topix_servers_list', { game }, true, 25000);
@@ -2463,6 +2466,41 @@ app.patch('/api/admin/games/:id/toggle-active', requireAdminAuth, async (req, re
 });
 
 // 7. Live Wholesale Games List from Topix for 1-Click Import (returns ALL games A-Z)
+function parseTopixGamesDataList(data) {
+  if (!data || !data.info) return [];
+  if (Array.isArray(data.info)) {
+    return data.info
+      .map(item => ({
+        code: String(item.code || item.game || item.id || '').trim(),
+        name: String(item.name || item.title || item.code || '').trim(),
+        image: item.image || item.img || null
+      }))
+      .filter(g => g.code)
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
+  }
+  if (typeof data.info === 'object') {
+    return Object.entries(data.info)
+      .map(([code, val]) => {
+        if (val && typeof val === 'object') {
+          return {
+            code: String(val.code || code).trim(),
+            name: String(val.name || val.title || code).trim(),
+            image: val.image || val.img || null
+          };
+        }
+        const [name, img] = String(val).split('|');
+        return {
+          code: String(code).trim(),
+          name: (name && name.trim()) || code,
+          image: img ? img.trim() : null
+        };
+      })
+      .filter(g => g.code)
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
+  }
+  return [];
+}
+
 app.get('/api/admin/topix/available-games', requireAdminAuth, async (req, res) => {
   try {
     const data = await callTopixWithRetry(() => topix.getGamesData(), { retries: 1, retryDelayMs: 2500 });
@@ -2473,31 +2511,9 @@ app.get('/api/admin/topix/available-games', requireAdminAuth, async (req, res) =
         error: data.message || 'Topix API rate limit hit while loading games. Please wait a moment and try again.'
       });
     }
-    if (data && Array.isArray(data.info)) {
-      const list = data.info.map(item => ({
-        code: String(item.code || item.game || item.id || '').trim(),
-        name: String(item.name || item.title || item.code || '').trim(),
-        image: item.image || item.img || null
-      })).filter(g => g.code).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
-      return res.json({ success: true, total: list.length, games: list });
-    }
-    if (data && data.info && typeof data.info === 'object') {
-      const list = Object.entries(data.info).map(([code, val]) => {
-        if (val && typeof val === 'object') {
-          return {
-            code: String(val.code || code).trim(),
-            name: String(val.name || val.title || code).trim(),
-            image: val.image || val.img || null
-          };
-        }
-        const [name, img] = String(val).split('|');
-        return {
-          code,
-          name: (name && name.trim()) || code,
-          image: img ? img.trim() : null
-        };
-      }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' }));
-      return res.json({ success: true, total: list.length, games: list });
+    const parsedList = parseTopixGamesDataList(data);
+    if (parsedList.length > 0 || (data && data.info)) {
+      return res.json({ success: true, total: parsedList.length, games: parsedList });
     }
     if (data && Number(data.code) >= 400) {
       return res.status(Number(data.code) === 504 ? 504 : 502).json({
@@ -2758,6 +2774,835 @@ app.post('/api/admin/topix/auto-import', requireAdminAuth, async (req, res) => {
       message: `Successfully imported "${created.name}" with all ${packages.length} packages!`,
       game: created,
       packagesCount: packages.length
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// ==================== CATALOG SCAN & FIX (DETECT & REPAIR PRODUCT / DENOM CHANGES) ====================
+const catalogScanState = {
+  running: false,
+  phase: 'idle', // 'idle' | 'scanning' | 'fixing' | 'done' | 'error'
+  totalGames: 0,
+  completedGames: 0,
+  percent: 0,
+  currentGameName: null,
+  currentGameCode: null,
+  waitNote: '',
+  scannedAt: null,
+  summary: null,
+  items: []
+};
+
+function getCatalogScanSnapshot() {
+  return {
+    running: Boolean(catalogScanState.running),
+    phase: catalogScanState.phase,
+    totalGames: catalogScanState.totalGames,
+    completedGames: catalogScanState.completedGames,
+    percent: catalogScanState.percent,
+    currentGameName: catalogScanState.currentGameName,
+    currentGameCode: catalogScanState.currentGameCode,
+    waitNote: catalogScanState.waitNote,
+    scannedAt: catalogScanState.scannedAt,
+    summary: catalogScanState.summary,
+    items: catalogScanState.items
+  };
+}
+
+function normalizeCatalogTitle(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(cheapest|cheap|direct|login|topup|top-up|global|official)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function findSuggestedTopixReplacement(localGame, topixUpstreamList = []) {
+  if (!localGame || !Array.isArray(topixUpstreamList) || topixUpstreamList.length === 0) return null;
+  const localCode = String(localGame.topixGameCode || localGame.id || '').trim().toLowerCase();
+  const normName = normalizeCatalogTitle(localGame.name || '');
+
+  // 1. Exact normalized title match
+  if (normName) {
+    const exactTitleHit = topixUpstreamList.find(u => normalizeCatalogTitle(u.name) === normName);
+    if (exactTitleHit && exactTitleHit.code.toLowerCase() !== localCode) {
+      return { suggestedCode: exactTitleHit.code, suggestedName: exactTitleHit.name, matchReason: 'Exact title match' };
+    }
+  }
+
+  // 2. Prefix / stripped-suffix code match (e.g. freefire_bd_cheap -> freefire_bd, aniimo_login -> aniimo)
+  const strippedCode = localCode.replace(/_(cheap|cheapest|login|direct|new|v2|old)$/i, '');
+  if (strippedCode && strippedCode !== localCode) {
+    const codeHit = topixUpstreamList.find(u => String(u.code).toLowerCase() === strippedCode);
+    if (codeHit) {
+      return { suggestedCode: codeHit.code, suggestedName: codeHit.name, matchReason: 'Closest Topix code' };
+    }
+  }
+
+  // 3. Token overlap on game name (>= 2 words or exact root word)
+  if (normName && normName.length >= 4) {
+    const localTokens = normName.split(' ').filter(t => t.length >= 3);
+    if (localTokens.length > 0) {
+      let best = null;
+      let bestScore = 0;
+      for (const u of topixUpstreamList) {
+        const uNorm = normalizeCatalogTitle(u.name);
+        if (!uNorm) continue;
+        const uTokens = new Set(uNorm.split(' ').filter(t => t.length >= 3));
+        const shared = localTokens.filter(t => uTokens.has(t)).length;
+        const score = shared / Math.max(localTokens.length, uTokens.size || 1);
+        if (shared >= 1 && score >= 0.6 && score > bestScore) {
+          best = u;
+          bestScore = score;
+        }
+      }
+      if (best && best.code.toLowerCase() !== localCode) {
+        return { suggestedCode: best.code, suggestedName: best.name, matchReason: 'Name similarity match' };
+      }
+    }
+  }
+
+  return null;
+}
+
+async function fetchTopixPricelistWithCooldown(code, { onWait = null, maxRetries = 2 } = {}) {
+  let data = await topix.getPricelist(code, { monitorGroup: 'catalogScan', timeoutMs: 35000 });
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const rl = isTopixRateLimitResponse(data);
+    const timedOut = Number(data?.code) === 504 || Number(data?._httpStatus) === 504;
+    if (!rl && !timedOut) break;
+    const waitMs = rl ? (extractRetryAfterSeconds(data, 15) + 2) * 1000 : 4000;
+    onWait?.(rl ? `Rate limit on ${code} — waiting ${Math.round(waitMs / 1000)}s...` : `Timeout on ${code} — retrying...`);
+    await sleepMs(waitMs);
+    data = await topix.getPricelist(code, { monitorGroup: 'catalogScan', timeoutMs: 35000 });
+  }
+  return data;
+}
+
+function summarizeScanItems(items, { upstreamTotal = 0, unimportedCount = 0 } = {}) {
+  let healthyCount = 0;
+  let changedGamesCount = 0;
+  let missingGamesCount = 0;
+  let errorCount = 0;
+  let fixedCount = 0;
+  let totalAddedDenoms = 0;
+  let totalRemovedDenoms = 0;
+  let totalDenomDrifts = 0;
+  let totalPriceDrifts = 0;
+
+  for (const it of items) {
+    if (it.status === 'fixed') {
+      fixedCount++;
+    } else if (it.status === 'ok') {
+      healthyCount++;
+    } else if (it.status === 'game_missing') {
+      missingGamesCount++;
+    } else if (it.status === 'changes_found') {
+      changedGamesCount++;
+      totalAddedDenoms += (it.addedDenoms || []).length;
+      totalRemovedDenoms += (it.removedDenoms || []).length;
+      totalDenomDrifts += (it.denomDrifts || []).length;
+      totalPriceDrifts += (it.priceDrifts || []).length;
+    } else {
+      errorCount++;
+    }
+  }
+
+  return {
+    totalScanned: items.length,
+    healthyCount,
+    changedGamesCount,
+    missingGamesCount,
+    errorCount,
+    fixedCount,
+    totalAddedDenoms,
+    totalRemovedDenoms,
+    totalDenomDrifts,
+    totalPriceDrifts,
+    upstreamTotal,
+    unimportedCount
+  };
+}
+
+app.get('/api/admin/catalog/scan-status', requireAdminAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, scan: getCatalogScanSnapshot() });
+});
+
+app.post('/api/admin/catalog/scan', requireAdminAuth, async (req, res) => {
+  if (catalogScanState.running) {
+    return res.status(409).json({
+      success: false,
+      error: 'A catalog scan or fix is already in progress. Please wait for it to finish.',
+      scan: getCatalogScanSnapshot()
+    });
+  }
+
+  const scopeGameId = req.body && req.body.gameId && req.body.gameId !== 'all'
+    ? String(req.body.gameId).trim().toLowerCase()
+    : 'all';
+
+  try {
+    const allLocalGames = scopeGameId === 'all'
+      ? await db.getGames(true)
+      : [await db.getGame(scopeGameId)].filter(Boolean);
+
+    if (allLocalGames.length === 0) {
+      return res.status(404).json({ success: false, error: 'No products found to scan' });
+    }
+
+    const smileCoinRate = Number(await db.getSetting('smileCoinRate', 0)) || 0;
+
+    Object.assign(catalogScanState, {
+      running: true,
+      phase: 'scanning',
+      totalGames: allLocalGames.length,
+      completedGames: 0,
+      percent: 0,
+      currentGameName: allLocalGames[0]?.name || null,
+      currentGameCode: allLocalGames[0]?.topixGameCode || allLocalGames[0]?.id || null,
+      waitNote: 'Fetching upstream Topix catalog index...',
+      scannedAt: null,
+      summary: null,
+      items: []
+    });
+
+    // 1. Fetch live Topix game index if any target game uses Topix
+    let upstreamList = [];
+    const upstreamByCode = new Map();
+    const hasTopixTargets = allLocalGames.some(g => String(g.apiProvider || 'topix').trim().toLowerCase() !== 'smileone');
+    if (hasTopixTargets && TOPIX_CONFIG.apiKey) {
+      const gamesRes = await callTopixWithRetry(() => topix.getGamesData({ monitorGroup: 'catalogScan' }), { retries: 1, retryDelayMs: 2500 });
+      upstreamList = parseTopixGamesDataList(gamesRes);
+      for (const ug of upstreamList) {
+        upstreamByCode.set(String(ug.code).trim().toLowerCase(), ug);
+      }
+    }
+
+    const scanResults = [];
+    for (let i = 0; i < allLocalGames.length; i++) {
+      const g = allLocalGames[i];
+      const provider = String(g.apiProvider || 'topix').trim().toLowerCase();
+      const topixCode = String(g.topixGameCode || TOPIX_GAME_MAP[String(g.id).toLowerCase()] || g.id).trim();
+      const localPkgs = Array.isArray(g.packages) ? g.packages : [];
+
+      if (i > 0) {
+        const gapMs = provider === 'smileone' ? 1100 : 1800;
+        catalogScanState.waitNote = `Breathing ${(gapMs / 1000).toFixed(1)}s before scanning ${g.name}...`;
+        await sleepMs(gapMs);
+      }
+
+      catalogScanState.currentGameName = g.name || g.id;
+      catalogScanState.currentGameCode = topixCode;
+      catalogScanState.percent = Math.round((i / allLocalGames.length) * 100);
+      catalogScanState.waitNote = `Scanning ${g.name} (${topixCode})...`;
+
+      if (provider === 'smileone') {
+        if (!smileOne.isConfigured()) {
+          scanResults.push({
+            gameId: g.id,
+            gameName: g.name,
+            provider: 'smileone',
+            code: topixCode,
+            isActive: g.isActive !== false,
+            status: 'error',
+            addedDenoms: [],
+            removedDenoms: [],
+            denomDrifts: [],
+            priceDrifts: [],
+            fixable: false,
+            message: 'Smile.One credentials are not configured'
+          });
+        } else {
+          const region = smileOne.normalizeRegion(g.smileRegion) || 'br';
+          const smileRes = await smileOne.getProductList({ product: topixCode, region });
+          if (!smileRes || !smileRes.ok || !Array.isArray(smileRes.products) || smileRes.products.length === 0) {
+            scanResults.push({
+              gameId: g.id,
+              gameName: g.name,
+              provider: 'smileone',
+              smileRegion: region,
+              code: topixCode,
+              isActive: g.isActive !== false,
+              status: 'error',
+              addedDenoms: [],
+              removedDenoms: [],
+              denomDrifts: [],
+              priceDrifts: [],
+              fixable: false,
+              message: (smileRes && smileRes.message) || `Smile.One product "${topixCode}" returned no items`
+            });
+          } else {
+            const liveById = new Map();
+            for (const prod of smileRes.products) {
+              if (prod.id) liveById.set(String(prod.id).trim(), prod);
+            }
+            const matchedIds = new Set();
+            const removedDenoms = [];
+            const priceDrifts = [];
+
+            for (const p of localPkgs) {
+              const pDenom = String(p.denom || '').trim();
+              const liveProd = liveById.get(pDenom);
+              if (!liveProd) {
+                removedDenoms.push({
+                  packageId: p.id,
+                  name: p.name,
+                  denom: pDenom,
+                  rawPrice: db.resolvePackageRawPrice(p)
+                });
+              } else {
+                matchedIds.add(pDenom);
+                const liveCoin = db.normalizeRawRate(liveProd.price);
+                const oldCoin = p.coinRate !== undefined && p.coinRate !== null ? db.normalizeRawRate(p.coinRate) : null;
+                if (liveCoin > 0 && (oldCoin === null || Math.abs(liveCoin - oldCoin) > 0.0001)) {
+                  priceDrifts.push({
+                    packageId: p.id,
+                    name: p.name,
+                    denom: pDenom,
+                    oldCoinRate: oldCoin,
+                    newCoinRate: liveCoin,
+                    oldRaw: db.resolvePackageRawPrice(p),
+                    newRaw: smileCoinRate > 0 ? db.normalizeRawRate(smileCoinRate * liveCoin) : liveCoin
+                  });
+                }
+              }
+            }
+
+            const addedDenoms = [];
+            for (const prod of smileRes.products) {
+              if (!prod.id || matchedIds.has(String(prod.id).trim())) continue;
+              const liveCoin = db.normalizeRawRate(prod.price);
+              if (!(liveCoin > 0)) continue;
+              const computedRaw = smileCoinRate > 0 ? db.normalizeRawRate(smileCoinRate * liveCoin) : liveCoin;
+              addedDenoms.push({
+                denom: String(prod.id).trim(),
+                suggestedName: prod.spu || `Pack ${prod.id}`,
+                amount: parseTopixAmount(prod.spu || prod.id),
+                coinRate: liveCoin,
+                rawPrice: computedRaw
+              });
+            }
+
+            const hasChanges = addedDenoms.length > 0 || removedDenoms.length > 0 || priceDrifts.length > 0;
+            scanResults.push({
+              gameId: g.id,
+              gameName: g.name,
+              provider: 'smileone',
+              smileRegion: region,
+              code: topixCode,
+              isActive: g.isActive !== false,
+              status: hasChanges ? 'changes_found' : 'ok',
+              upstreamName: topixCode,
+              upstreamPackageCount: smileRes.products.length,
+              localPackageCount: localPkgs.length,
+              addedDenoms,
+              removedDenoms,
+              denomDrifts: [],
+              priceDrifts,
+              fixable: hasChanges,
+              message: hasChanges
+                ? [
+                    addedDenoms.length ? `+${addedDenoms.length} new` : '',
+                    removedDenoms.length ? `-${removedDenoms.length} removed` : '',
+                    priceDrifts.length ? `${priceDrifts.length} coin rate changed` : ''
+                  ].filter(Boolean).join(', ')
+                : 'Up to date'
+            });
+          }
+        }
+      } else {
+        // Topix Product
+        if (!TOPIX_CONFIG.apiKey) {
+          scanResults.push({
+            gameId: g.id,
+            gameName: g.name,
+            provider: 'topix',
+            code: topixCode,
+            isActive: g.isActive !== false,
+            status: 'error',
+            addedDenoms: [],
+            removedDenoms: [],
+            denomDrifts: [],
+            priceDrifts: [],
+            fixable: false,
+            message: 'TOPIX_API_KEY is not configured'
+          });
+        } else {
+          const upstreamEntry = upstreamByCode.get(topixCode.toLowerCase()) || null;
+          const priceData = await fetchTopixPricelistWithCooldown(topixCode, {
+            onWait: (note) => { catalogScanState.waitNote = note; }
+          });
+
+          const msg = sanitizeTopixMonitorMessage((priceData && (priceData.message || priceData.error || priceData.detail)) || '');
+          const httpStatus = (priceData && priceData._httpStatus) ?? null;
+          const apiCode = (priceData && priceData.code !== undefined && priceData.code !== null) ? Number(priceData.code) : null;
+          const looksNotFound =
+            httpStatus === 404 ||
+            apiCode === 404 ||
+            /not found/i.test(msg) ||
+            (!upstreamEntry && upstreamByCode.size > 0 && !isValidTopixPricelist(priceData));
+
+          if (looksNotFound) {
+            const suggestion = findSuggestedTopixReplacement(g, upstreamList);
+            scanResults.push({
+              gameId: g.id,
+              gameName: g.name,
+              provider: 'topix',
+              code: topixCode,
+              isActive: g.isActive !== false,
+              status: 'game_missing',
+              productIssue: 'not_found_on_topix',
+              suggestedCode: suggestion?.suggestedCode || null,
+              suggestedName: suggestion?.suggestedName || null,
+              matchReason: suggestion?.matchReason || null,
+              addedDenoms: [],
+              removedDenoms: [],
+              denomDrifts: [],
+              priceDrifts: [],
+              fixable: Boolean(suggestion?.suggestedCode || g.isActive !== false),
+              message: suggestion
+                ? `Not found as "${topixCode}" — suggested: ${suggestion.suggestedCode} (${suggestion.suggestedName})`
+                : (msg || `Game "${topixCode}" not found on Topix`)
+            });
+          } else if (isValidTopixPricelist(priceData)) {
+            const entries = extractTopixDenomEntries(priceData);
+            const cleanDenomsMap = Object.fromEntries(entries);
+            const currencyInfo = getGameCurrencyInfo(topixCode, g.name);
+            const matchedLiveKeys = new Set();
+            const removedDenoms = [];
+            const denomDrifts = [];
+            const priceDrifts = [];
+
+            for (const p of localPkgs) {
+              const match = db.findWholesaleMatch(p, cleanDenomsMap);
+              if (!match) {
+                removedDenoms.push({
+                  packageId: p.id,
+                  name: p.name,
+                  denom: String(p.denom || '').trim(),
+                  rawPrice: db.resolvePackageRawPrice(p)
+                });
+              } else {
+                matchedLiveKeys.add(match.key);
+                const localDenom = String(p.denom || '').trim();
+                const liveRaw = db.normalizeRawRate(match.rawPrice);
+                const oldRaw = db.resolvePackageRawPrice(p);
+                if (localDenom !== String(match.key).trim()) {
+                  denomDrifts.push({
+                    packageId: p.id,
+                    name: p.name,
+                    oldDenom: localDenom,
+                    newDenom: String(match.key).trim(),
+                    newRawPrice: liveRaw
+                  });
+                }
+                if (Math.abs(liveRaw - oldRaw) > 0.0001) {
+                  priceDrifts.push({
+                    packageId: p.id,
+                    name: p.name,
+                    denom: String(match.key).trim(),
+                    oldRaw,
+                    newRaw: liveRaw
+                  });
+                }
+              }
+            }
+
+            const addedDenoms = [];
+            for (const [liveKey, liveVal] of entries) {
+              if (matchedLiveKeys.has(liveKey)) continue;
+              addedDenoms.push({
+                denom: liveKey,
+                suggestedName: formatTopixPackageName(liveKey, currencyInfo),
+                amount: parseTopixAmount(liveKey),
+                rawPrice: db.normalizeRawRate(liveVal)
+              });
+            }
+
+            const hasChanges =
+              addedDenoms.length > 0 ||
+              removedDenoms.length > 0 ||
+              denomDrifts.length > 0 ||
+              priceDrifts.length > 0;
+
+            scanResults.push({
+              gameId: g.id,
+              gameName: g.name,
+              provider: 'topix',
+              code: topixCode,
+              isActive: g.isActive !== false,
+              status: hasChanges ? 'changes_found' : 'ok',
+              upstreamName: upstreamEntry?.name || null,
+              upstreamTitleChanged: Boolean(upstreamEntry?.name && upstreamEntry.name.trim() !== String(g.name || '').trim()),
+              upstreamPackageCount: entries.length,
+              localPackageCount: localPkgs.length,
+              addedDenoms,
+              removedDenoms,
+              denomDrifts,
+              priceDrifts,
+              fixable: hasChanges,
+              message: hasChanges
+                ? [
+                    addedDenoms.length ? `+${addedDenoms.length} new denom` : '',
+                    removedDenoms.length ? `-${removedDenoms.length} removed denom` : '',
+                    denomDrifts.length ? `${denomDrifts.length} denom key changed` : '',
+                    priceDrifts.length ? `${priceDrifts.length} rate changed` : ''
+                  ].filter(Boolean).join(', ')
+                : 'All denoms & rates match Topix'
+            });
+          } else {
+            scanResults.push({
+              gameId: g.id,
+              gameName: g.name,
+              provider: 'topix',
+              code: topixCode,
+              isActive: g.isActive !== false,
+              status: 'error',
+              addedDenoms: [],
+              removedDenoms: [],
+              denomDrifts: [],
+              priceDrifts: [],
+              fixable: false,
+              message: msg || 'Topix request failed or rate-limited'
+            });
+          }
+        }
+      }
+
+      catalogScanState.completedGames = i + 1;
+      catalogScanState.percent = Math.round(((i + 1) / allLocalGames.length) * 100);
+      catalogScanState.items = [...scanResults];
+    }
+
+    // Count upstream games not imported yet
+    const localCodeSet = new Set(
+      allLocalGames.flatMap(g => [String(g.id || '').toLowerCase(), String(g.topixGameCode || '').toLowerCase()]).filter(Boolean)
+    );
+    const unimportedCount = upstreamList.filter(u => !localCodeSet.has(String(u.code).toLowerCase())).length;
+
+    const summary = summarizeScanItems(scanResults, {
+      upstreamTotal: upstreamList.length,
+      unimportedCount
+    });
+    const scannedAt = new Date().toISOString();
+
+    Object.assign(catalogScanState, {
+      running: false,
+      phase: 'done',
+      completedGames: allLocalGames.length,
+      percent: 100,
+      waitNote: `Scan finished: ${summary.changedGamesCount} denom/rate changes, ${summary.missingGamesCount} missing/moved products.`,
+      scannedAt,
+      summary,
+      items: scanResults
+    });
+
+    res.json({ success: true, scan: getCatalogScanSnapshot() });
+  } catch (err) {
+    Object.assign(catalogScanState, {
+      running: false,
+      phase: 'error',
+      waitNote: sanitizeTopixMonitorMessage(err.message || 'Catalog scan failed')
+    });
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/catalog/fix', requireAdminAuth, async (req, res) => {
+  if (catalogScanState.running) {
+    return res.status(409).json({ success: false, error: 'Wait for active catalog scan to finish before applying fixes.' });
+  }
+  if (!Array.isArray(catalogScanState.items) || catalogScanState.items.length === 0) {
+    return res.status(400).json({ success: false, error: 'Run a catalog scan first so changes can be inspected and fixed.' });
+  }
+
+  try {
+    const reqIds = req.body && req.body.gameIds;
+    const targetIdSet = Array.isArray(reqIds) ? new Set(reqIds.map(id => String(id).trim().toLowerCase())) : null;
+    const overrides = (req.body && req.body.overrides && typeof req.body.overrides === 'object') ? req.body.overrides : {};
+    const opts = {
+      addNewDenoms: true,
+      removeMissingDenoms: true,
+      fixDenomKeys: true,
+      updatePrices: true,
+      remapMovedGames: true,
+      deactivateMissingGames: false,
+      ...((req.body && req.body.options && typeof req.body.options === 'object') ? req.body.options : {})
+    };
+
+    const defaultMargin = Number(await db.getSetting('defaultProfitPercent', 1.5)) || 1.5;
+    const resellerMargin = Number(await db.getSetting('resellerProfitPercent', defaultMargin));
+    const smileCoinRate = Number(await db.getSetting('smileCoinRate', 0)) || 0;
+    const now = new Date();
+
+    let fixedGamesCount = 0;
+    let addedCount = 0;
+    let removedCount = 0;
+    let updatedDenomCount = 0;
+    let remappedCount = 0;
+    let deactivatedCount = 0;
+    const fixResults = [];
+
+    for (let idx = 0; idx < catalogScanState.items.length; idx++) {
+      const scanItem = catalogScanState.items[idx];
+      if (!scanItem || (scanItem.status !== 'changes_found' && scanItem.status !== 'game_missing')) continue;
+      if (targetIdSet && !targetIdSet.has(String(scanItem.gameId).toLowerCase())) continue;
+
+      const game = await db.getGame(scanItem.gameId);
+      if (!game) continue;
+      const cleanId = String(game.id).trim().toLowerCase();
+
+      if (scanItem.status === 'game_missing') {
+        const overrideCode = String(overrides?.[scanItem.gameId]?.suggestedCode || '').trim();
+        const targetCode = overrideCode || (opts.remapMovedGames ? scanItem.suggestedCode : '');
+
+        if (targetCode) {
+          const priceData = await fetchTopixPricelistWithCooldown(targetCode);
+          if (isValidTopixPricelist(priceData)) {
+            const entries = extractTopixDenomEntries(priceData);
+            const cleanDenomsMap = Object.fromEntries(entries);
+            const currencyInfo = getGameCurrencyInfo(targetCode, game.name);
+            const existingPkgs = Array.isArray(game.packages) ? game.packages : [];
+            const matchedLiveKeys = new Set();
+            let nextPkgs = [];
+
+            for (const p of existingPkgs) {
+              const match = db.findWholesaleMatch(p, cleanDenomsMap);
+              if (!match) {
+                if (!opts.removeMissingDenoms) nextPkgs.push(p);
+                else removedCount++;
+                continue;
+              }
+              matchedLiveKeys.add(match.key);
+              const liveRaw = db.normalizeRawRate(match.rawPrice);
+              const pMargin = (p.profitPercent !== null && p.profitPercent !== undefined) ? Number(p.profitPercent) : defaultMargin;
+              const pResMargin = (p.resellerProfitPercent !== null && p.resellerProfitPercent !== undefined) ? Number(p.resellerProfitPercent) : resellerMargin;
+              if (String(p.denom || '').trim() !== String(match.key).trim()) updatedDenomCount++;
+              nextPkgs.push({
+                ...p,
+                denom: opts.fixDenomKeys ? String(match.key).trim() : p.denom,
+                rawPrice: liveRaw,
+                basePrice: liveRaw,
+                rawUpdatedAt: now,
+                profitPercent: pMargin,
+                price: opts.updatePrices ? db.computeRetailFromRaw(liveRaw, pMargin) : p.price,
+                resellerProfitPercent: pResMargin,
+                resellerPrice: opts.updatePrices ? db.computeRetailFromRaw(liveRaw, pResMargin) : p.resellerPrice
+              });
+            }
+
+            if (opts.addNewDenoms) {
+              let pkgCounter = nextPkgs.length + 1;
+              for (const [liveKey, liveVal] of entries) {
+                if (matchedLiveKeys.has(liveKey)) continue;
+                const liveRaw = db.normalizeRawRate(liveVal);
+                nextPkgs.push({
+                  id: `${cleanId}-p${pkgCounter++}-${Date.now().toString(36).slice(-3)}`,
+                  denom: liveKey,
+                  name: formatTopixPackageName(liveKey, currencyInfo),
+                  amount: parseTopixAmount(liveKey),
+                  rawPrice: liveRaw,
+                  basePrice: liveRaw,
+                  rawUpdatedAt: now,
+                  profitPercent: defaultMargin,
+                  price: db.computeRetailFromRaw(liveRaw, defaultMargin),
+                  resellerProfitPercent: resellerMargin,
+                  resellerPrice: db.computeRetailFromRaw(liveRaw, resellerMargin),
+                  discount: null
+                });
+                addedCount++;
+              }
+            }
+
+            const reqMeta = await fetchTopixGameRequirements(targetCode, true).catch(() => null);
+            await db.updateGame(cleanId, {
+              topixGameCode: targetCode,
+              isActive: true,
+              ...(nextPkgs.length > 0 ? { packages: nextPkgs } : {}),
+              ...(reqMeta && reqMeta.found ? {
+                type: reqMeta.flowType,
+                requiresZone: reqMeta.requiresZone,
+                requiresCharname: reqMeta.requiresCharname,
+                isVoucher: reqMeta.isVoucher,
+                requiredFields: reqMeta.requiredFields,
+                inputSchema: reqMeta.inputSchema,
+                fieldNotes: reqMeta.fieldNotes
+              } : {})
+            });
+            remappedCount++;
+            fixedGamesCount++;
+            catalogScanState.items[idx] = {
+              ...scanItem,
+              code: targetCode,
+              isActive: true,
+              status: 'fixed',
+              fixable: false,
+              message: `Remapped code to "${targetCode}" (${nextPkgs.length} packages)`
+            };
+            fixResults.push({ gameId: game.id, action: 'remapped', targetCode });
+          } else {
+            fixResults.push({ gameId: game.id, action: 'remap_failed', targetCode });
+          }
+          await sleepMs(1200);
+        } else if (opts.deactivateMissingGames && game.isActive !== false) {
+          await db.updateGame(cleanId, { isActive: false });
+          deactivatedCount++;
+          fixedGamesCount++;
+          catalogScanState.items[idx] = {
+            ...scanItem,
+            isActive: false,
+            status: 'fixed',
+            fixable: false,
+            message: 'Deactivated product (not found on Topix)'
+          };
+          fixResults.push({ gameId: game.id, action: 'deactivated' });
+        }
+        continue;
+      }
+
+      // Case: changes_found (Topix or Smile.One)
+      const removedIds = new Set((scanItem.removedDenoms || []).map(r => r.packageId));
+      const driftByPkgId = new Map((scanItem.denomDrifts || []).map(d => [d.packageId, d]));
+      const priceDriftByPkgId = new Map((scanItem.priceDrifts || []).map(d => [d.packageId, d]));
+      const existingPkgs = Array.isArray(game.packages) ? game.packages : [];
+
+      let nextPackages = [];
+      let localAdded = 0;
+      let localRemoved = 0;
+      let localUpdated = 0;
+
+      for (const p of existingPkgs) {
+        if (opts.removeMissingDenoms && removedIds.has(p.id)) {
+          localRemoved++;
+          removedCount++;
+          continue;
+        }
+        const clone = { ...p };
+        const drift = driftByPkgId.get(p.id);
+        const pDrift = priceDriftByPkgId.get(p.id);
+        let touched = false;
+
+        if (opts.fixDenomKeys && drift) {
+          clone.denom = drift.newDenom;
+          touched = true;
+        }
+
+        if (opts.updatePrices && (drift || pDrift)) {
+          const pMargin = (clone.profitPercent !== null && clone.profitPercent !== undefined) ? Number(clone.profitPercent) : defaultMargin;
+          const pResMargin = (clone.resellerProfitPercent !== null && clone.resellerProfitPercent !== undefined) ? Number(clone.resellerProfitPercent) : resellerMargin;
+          if (scanItem.provider === 'smileone') {
+            const newCoin = pDrift?.newCoinRate ?? clone.coinRate;
+            if (newCoin && newCoin > 0) {
+              clone.coinRate = newCoin;
+              const computedRaw = smileCoinRate > 0 ? db.normalizeRawRate(smileCoinRate * newCoin) : db.normalizeRawRate(newCoin);
+              clone.rawPrice = computedRaw;
+              clone.basePrice = computedRaw;
+              clone.rawUpdatedAt = now;
+              clone.profitPercent = pMargin;
+              clone.price = db.computeRetailFromRaw(computedRaw, pMargin);
+              clone.resellerProfitPercent = pResMargin;
+              clone.resellerPrice = db.computeRetailFromRaw(computedRaw, pResMargin);
+              touched = true;
+            }
+          } else {
+            const newRaw = pDrift?.newRaw ?? drift?.newRawPrice ?? db.resolvePackageRawPrice(clone);
+            if (newRaw > 0) {
+              clone.rawPrice = newRaw;
+              clone.basePrice = newRaw;
+              clone.rawUpdatedAt = now;
+              clone.profitPercent = pMargin;
+              clone.price = db.computeRetailFromRaw(newRaw, pMargin);
+              clone.resellerProfitPercent = pResMargin;
+              clone.resellerPrice = db.computeRetailFromRaw(newRaw, pResMargin);
+              touched = true;
+            }
+          }
+        }
+
+        if (touched) {
+          localUpdated++;
+          updatedDenomCount++;
+        }
+        nextPackages.push(clone);
+      }
+
+      if (opts.addNewDenoms && Array.isArray(scanItem.addedDenoms) && scanItem.addedDenoms.length > 0) {
+        let nextNum = nextPackages.length + 1;
+        const suffix = Date.now().toString(36).slice(-3);
+        for (const addItem of scanItem.addedDenoms) {
+          const liveRaw = db.normalizeRawRate(addItem.rawPrice);
+          nextPackages.push({
+            id: `${cleanId}-p${nextNum++}-${suffix}`,
+            denom: addItem.denom,
+            name: addItem.suggestedName || addItem.denom,
+            amount: addItem.amount || parseTopixAmount(addItem.denom),
+            rawPrice: liveRaw,
+            basePrice: liveRaw,
+            ...(addItem.coinRate ? { coinRate: addItem.coinRate } : {}),
+            rawUpdatedAt: now,
+            profitPercent: defaultMargin,
+            price: db.computeRetailFromRaw(liveRaw, defaultMargin),
+            resellerProfitPercent: resellerMargin,
+            resellerPrice: db.computeRetailFromRaw(liveRaw, resellerMargin),
+            discount: null
+          });
+          localAdded++;
+          addedCount++;
+        }
+      }
+
+      if (localAdded > 0 || localRemoved > 0 || localUpdated > 0) {
+        await db.persistUpdatedGamePackages(cleanId, nextPackages, game.startingPrice || 0.99);
+        fixedGamesCount++;
+        catalogScanState.items[idx] = {
+          ...scanItem,
+          localPackageCount: nextPackages.length,
+          addedDenoms: opts.addNewDenoms ? [] : scanItem.addedDenoms,
+          removedDenoms: opts.removeMissingDenoms ? [] : scanItem.removedDenoms,
+          denomDrifts: opts.fixDenomKeys ? [] : scanItem.denomDrifts,
+          priceDrifts: opts.updatePrices ? [] : scanItem.priceDrifts,
+          status: 'fixed',
+          fixable: false,
+          message: `Fixed (${[
+            localAdded ? `+${localAdded} added` : '',
+            localRemoved ? `-${localRemoved} removed` : '',
+            localUpdated ? `${localUpdated} updated` : ''
+          ].filter(Boolean).join(', ')})`
+        };
+        fixResults.push({ gameId: game.id, action: 'packages_fixed', localAdded, localRemoved, localUpdated });
+      }
+    }
+
+    catalogScanState.summary = summarizeScanItems(catalogScanState.items, {
+      upstreamTotal: catalogScanState.summary?.upstreamTotal || 0,
+      unimportedCount: catalogScanState.summary?.unimportedCount || 0
+    });
+
+    await db.logAuditEvent({
+      action: 'ADMIN_CATALOG_SCAN_FIX',
+      category: 'Catalog',
+      actor: req.admin?.email || req.admin?.username || 'Admin',
+      details: `Fixed ${fixedGamesCount} product(s): +${addedCount} added denoms, -${removedCount} removed, ${updatedDenomCount} updated, ${remappedCount} remapped, ${deactivatedCount} deactivated`,
+      metadata: { fixedGamesCount, addedCount, removedCount, updatedDenomCount, remappedCount, deactivatedCount, fixResults }
+    });
+
+    res.json({
+      success: true,
+      fixedGamesCount,
+      addedCount,
+      removedCount,
+      updatedDenomCount,
+      remappedCount,
+      deactivatedCount,
+      fixResults,
+      scan: getCatalogScanSnapshot(),
+      message: fixedGamesCount > 0
+        ? `Fixed ${fixedGamesCount} product(s): +${addedCount} added, -${removedCount} removed, ${updatedDenomCount} updated${remappedCount ? `, ${remappedCount} remapped` : ''}${deactivatedCount ? `, ${deactivatedCount} deactivated` : ''}.`
+        : 'No fixable changes matched your selected options.'
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

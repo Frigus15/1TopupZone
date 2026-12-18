@@ -68,6 +68,24 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     discount: '',
   });
 
+  // Scan & Fix Product/Denom Changes Modal
+  const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [scanScope, setScanScope] = useState('all');
+  const [scanData, setScanData] = useState(null);
+  const [scanningCatalog, setScanningCatalog] = useState(false);
+  const [fixingCatalog, setFixingCatalog] = useState(false);
+  const [fixingGameId, setFixingGameId] = useState('');
+  const [scanFilterIssuesOnly, setScanFilterIssuesOnly] = useState(true);
+  const [codeOverrides, setCodeOverrides] = useState({});
+  const [fixOptions, setFixOptions] = useState({
+    addNewDenoms: true,
+    removeMissingDenoms: true,
+    fixDenomKeys: true,
+    updatePrices: true,
+    remapMovedGames: true,
+    deactivateMissingGames: false,
+  });
+
   // Topix 1-Click Import Modal
   const [importOpen, setImportOpen] = useState(false);
   const [availableGames, setAvailableGames] = useState([]);
@@ -359,6 +377,111 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     }
   }
 
+  async function openScanModal(defaultScope = 'all') {
+    setScanScope(defaultScope);
+    setScanModalOpen(true);
+    try {
+      const res = await adminRequest('/api/admin/catalog/scan-status', {}, { onUnauthorized });
+      if (res?.success && res.scan) {
+        setScanData(res.scan);
+        if (res.scan.running) setScanningCatalog(true);
+      }
+    } catch {
+      // Ignore initial status fetch errors
+    }
+  }
+
+  const pollScanStatus = useCallback(async () => {
+    try {
+      const res = await adminRequest('/api/admin/catalog/scan-status', {}, { onUnauthorized });
+      if (res?.success && res.scan) {
+        setScanData(res.scan);
+        if (!res.scan.running) setScanningCatalog(false);
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, [onUnauthorized]);
+
+  useEffect(() => {
+    if (!scanModalOpen || !scanningCatalog) return undefined;
+    const id = setInterval(() => {
+      pollScanStatus();
+    }, 1000);
+    return () => clearInterval(id);
+  }, [scanModalOpen, scanningCatalog, pollScanStatus]);
+
+  async function handleStartCatalogScan() {
+    if (scanningCatalog || fixingCatalog) return;
+    setScanningCatalog(true);
+    try {
+      const res = await adminRequest(
+        '/api/admin/catalog/scan',
+        { method: 'POST', body: { gameId: scanScope } },
+        { timeoutMs: 360000, onUnauthorized }
+      );
+      if (res?.success && res.scan) {
+        setScanData(res.scan);
+        const s = res.scan.summary || {};
+        const issueCount = (s.changedGamesCount || 0) + (s.missingGamesCount || 0);
+        showToast(
+          issueCount > 0
+            ? `Scan found ${issueCount} product(s) with product/denom changes.`
+            : 'Scan complete — all scanned products & denoms match!',
+          issueCount > 0 ? 'error' : 'pink'
+        );
+      } else {
+        showToast(res?.error || 'Catalog scan failed', 'error');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Network error running catalog scan', 'error');
+    } finally {
+      setScanningCatalog(false);
+    }
+  }
+
+  async function handleFixCatalog(gameIds = null) {
+    if (scanningCatalog || fixingCatalog) return;
+    const isSingle = Array.isArray(gameIds) && gameIds.length === 1;
+    if (!isSingle && !window.confirm('Apply selected fixes to all detected product & denom issues?')) {
+      return;
+    }
+    setFixingCatalog(true);
+    setFixingGameId(isSingle ? gameIds[0] : 'all');
+    try {
+      const overridesPayload = {};
+      Object.entries(codeOverrides).forEach(([gid, codeVal]) => {
+        if (String(codeVal || '').trim()) {
+          overridesPayload[gid] = { suggestedCode: String(codeVal).trim() };
+        }
+      });
+      const res = await adminRequest(
+        '/api/admin/catalog/fix',
+        {
+          method: 'POST',
+          body: {
+            gameIds: gameIds || 'all',
+            options: fixOptions,
+            overrides: overridesPayload,
+          },
+        },
+        { timeoutMs: 180000, onUnauthorized }
+      );
+      if (res?.success) {
+        if (res.scan) setScanData(res.scan);
+        showToast(res.message || 'Catalog fixes applied!', res.fixedGamesCount > 0 ? 'pink' : 'error');
+        await loadProducts();
+      } else {
+        showToast(res?.error || 'Failed to apply catalog fixes', 'error');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Network error applying catalog fixes', 'error');
+    } finally {
+      setFixingCatalog(false);
+      setFixingGameId('');
+    }
+  }
+
   // ==================== 1-CLICK TOPIX IMPORT ====================
   async function openImportModal() {
     setImportOpen(true);
@@ -578,6 +701,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
             />
             <button type="button" className="neu-btn" disabled={syncingReqs} onClick={syncAllRequirements}>
               {syncingReqs ? '⏳ Syncing Fields...' : '🧩 Sync Topix Fields'}
+            </button>
+            <button type="button" className="neu-btn" onClick={() => openScanModal('all')}>
+              🔍 Scan &amp; Fix Changes
             </button>
             <button type="button" className="neu-btn" onClick={() => onOpenPriceSync('all')}>
               🔄 Price Sync
@@ -1066,6 +1192,350 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Scan & Fix Product / Denom Changes Modal */}
+      {scanModalOpen && (
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !scanningCatalog && !fixingCatalog) setScanModalOpen(false);
+          }}
+        >
+          <div className="modal-card neu-convex" style={{ maxWidth: 960, padding: '1.35rem', maxHeight: '90vh', overflowY: 'auto' }}>
+            <button
+              type="button"
+              className="modal-close-btn"
+              onClick={() => !scanningCatalog && !fixingCatalog && setScanModalOpen(false)}
+            >
+              ✕
+            </button>
+            <h3 style={{ color: 'var(--forest-green)', marginBottom: '0.3rem' }}>
+              🔍 Scan &amp; Fix Product &amp; Denom Changes
+            </h3>
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.85rem' }}>
+              Compares your local catalog against live Topix &amp; Smile.One APIs (added/removed denoms, changed denom keys, price/coin rate changes, or moved/deleted games) and repairs them safely.
+            </p>
+
+            {/* Controls bar */}
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.8rem' }}>
+              <select
+                className="subpage-select"
+                style={{ minWidth: 210, flex: 1, padding: '0.45rem 0.7rem' }}
+                value={scanScope}
+                disabled={scanningCatalog || fixingCatalog}
+                onChange={(e) => setScanScope(e.target.value)}
+              >
+                <option value="all">🌐 All Products ({products.length})</option>
+                {products.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.topixGameCode || g.id})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="neu-btn primary-btn"
+                disabled={scanningCatalog || fixingCatalog}
+                onClick={handleStartCatalogScan}
+              >
+                {scanningCatalog ? '⏳ Scanning Catalog...' : '🔍 Start Scan'}
+              </button>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.78rem', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={scanFilterIssuesOnly}
+                  onChange={(e) => setScanFilterIssuesOnly(e.target.checked)}
+                />
+                Show Changes/Issues Only
+              </label>
+            </div>
+
+            {/* Live Progress Bar */}
+            {(scanningCatalog || scanData?.running || (scanData?.totalGames || 0) > 0) && (
+              <div
+                style={{
+                  padding: '0.55rem 0.75rem',
+                  borderRadius: 10,
+                  marginBottom: '0.8rem',
+                  background: 'rgba(20, 66, 52, 0.05)',
+                  border: '1px solid rgba(20, 66, 52, 0.12)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: 4, gap: 8, flexWrap: 'wrap' }}>
+                  <span>
+                    {scanData?.running ? (
+                      <>
+                        <strong>Scanning:</strong>{' '}
+                        <span style={{ color: 'var(--forest-green)', fontWeight: 700 }}>
+                          {scanData.currentGameName || scanData.currentGameCode || 'Initializing...'}
+                        </span>{' '}
+                        {scanData.waitNote ? <span style={{ color: 'var(--text-muted)' }}>— {scanData.waitNote}</span> : null}
+                      </>
+                    ) : (
+                      <span>{scanData?.waitNote || 'Ready'}</span>
+                    )}
+                  </span>
+                  <strong style={{ color: 'var(--forest-green)' }}>
+                    {scanData?.completedGames || 0}/{scanData?.totalGames || 0} ({scanData?.percent || 0}%)
+                  </strong>
+                </div>
+                <div style={{ height: 7, background: 'rgba(20, 66, 52, 0.12)', borderRadius: 999, overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${Math.min(100, Math.max(0, Number(scanData?.percent) || 0))}%`,
+                      background: scanData?.running ? 'linear-gradient(90deg, #059669, #EC4899)' : '#059669',
+                      transition: 'width 0.3s ease',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Fix Options + Summary */}
+            {scanData?.summary && (
+              <>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.7rem', fontSize: '0.74rem' }}>
+                  <span className="admin-pill">Scanned: {scanData.summary.totalScanned}</span>
+                  <span className="admin-pill" style={{ color: '#065F46' }}>✓ Healthy: {scanData.summary.healthyCount}</span>
+                  <span className="admin-pill" style={{ color: '#92400E' }}>
+                    Denom/Rate Changes: {scanData.summary.changedGamesCount} (+{scanData.summary.totalAddedDenoms} / -{scanData.summary.totalRemovedDenoms})
+                  </span>
+                  <span className="admin-pill" style={{ color: '#991B1B' }}>Missing/Moved: {scanData.summary.missingGamesCount}</span>
+                  {scanData.summary.fixedCount > 0 && (
+                    <span className="admin-pill" style={{ color: '#059669' }}>🔧 Fixed: {scanData.summary.fixedCount}</span>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: '0.75rem',
+                    flexWrap: 'wrap',
+                    padding: '0.6rem 0.75rem',
+                    borderRadius: 10,
+                    background: 'var(--butter-cream-surface)',
+                    border: '1px solid rgba(20, 66, 52, 0.1)',
+                    marginBottom: '0.8rem',
+                    fontSize: '0.76rem',
+                    alignItems: 'center',
+                  }}
+                >
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={fixOptions.addNewDenoms}
+                      onChange={(e) => setFixOptions((o) => ({ ...o, addNewDenoms: e.target.checked }))}
+                    />
+                    Add new denoms
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={fixOptions.removeMissingDenoms}
+                      onChange={(e) => setFixOptions((o) => ({ ...o, removeMissingDenoms: e.target.checked }))}
+                    />
+                    Remove discontinued denoms
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={fixOptions.fixDenomKeys}
+                      onChange={(e) => setFixOptions((o) => ({ ...o, fixDenomKeys: e.target.checked }))}
+                    />
+                    Fix denom keys &amp; rates
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={fixOptions.remapMovedGames}
+                      onChange={(e) => setFixOptions((o) => ({ ...o, remapMovedGames: e.target.checked }))}
+                    />
+                    Remap moved codes
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={fixOptions.deactivateMissingGames}
+                      onChange={(e) => setFixOptions((o) => ({ ...o, deactivateMissingGames: e.target.checked }))}
+                    />
+                    Deactivate missing games
+                  </label>
+
+                  {(() => {
+                    const fixableCount = (scanData.items || []).filter(
+                      (x) => x.status === 'changes_found' || x.status === 'game_missing'
+                    ).length;
+                    return fixableCount > 0 ? (
+                      <button
+                        type="button"
+                        className="neu-btn pink-btn"
+                        style={{ marginLeft: 'auto', padding: '0.42rem 0.9rem', fontSize: '0.78rem' }}
+                        disabled={scanningCatalog || fixingCatalog}
+                        onClick={() => handleFixCatalog(null)}
+                      >
+                        {fixingCatalog && fixingGameId === 'all' ? '⏳ Fixing All...' : `✨ Fix All Issues (${fixableCount})`}
+                      </button>
+                    ) : null;
+                  })()}
+                </div>
+              </>
+            )}
+
+            {/* Scan Results Table */}
+            {(() => {
+              const allItems = scanData?.items || [];
+              const visibleItems = scanFilterIssuesOnly
+                ? allItems.filter((x) => x.status !== 'ok')
+                : allItems;
+
+              if (allItems.length === 0) {
+                return (
+                  <div style={{ textAlign: 'center', padding: '1.75rem', color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                    {scanningCatalog ? 'Scanning products & denominations...' : 'Click "🔍 Start Scan" to detect product or denomination changes.'}
+                  </div>
+                );
+              }
+              if (visibleItems.length === 0) {
+                return (
+                  <div style={{ textAlign: 'center', padding: '1.5rem', color: '#065F46', fontWeight: 700, fontSize: '0.86rem' }}>
+                    ✅ Everything is clean — all {allItems.length} scanned products and denoms match live upstream APIs!
+                  </div>
+                );
+              }
+
+              return (
+                <div className="admin-table-wrap">
+                  <table className="admin-table" style={{ fontSize: '0.76rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Product</th>
+                        <th>Code</th>
+                        <th>Status</th>
+                        <th>Detected Product / Denom Changes</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleItems.map((it) => {
+                        const isFixingThis = fixingCatalog && (fixingGameId === it.gameId || fixingGameId === 'all');
+                        const badgeBg =
+                          it.status === 'fixed' || it.status === 'ok'
+                            ? 'rgba(5, 150, 105, 0.12)'
+                            : it.status === 'changes_found'
+                            ? 'rgba(217, 119, 6, 0.16)'
+                            : 'rgba(220, 38, 38, 0.14)';
+                        const badgeCol =
+                          it.status === 'fixed' || it.status === 'ok'
+                            ? '#065F46'
+                            : it.status === 'changes_found'
+                            ? '#92400E'
+                            : '#991B1B';
+                        const badgeLabel =
+                          it.status === 'ok'
+                            ? 'OK'
+                            : it.status === 'fixed'
+                            ? 'FIXED'
+                            : it.status === 'changes_found'
+                            ? 'CHANGES'
+                            : it.status === 'game_missing'
+                            ? 'NOT FOUND'
+                            : 'ERROR';
+
+                        return (
+                          <tr key={it.gameId}>
+                            <td>
+                              <strong style={{ color: 'var(--forest-green)' }}>{it.gameName}</strong>
+                              <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                                {it.provider} • {it.isActive ? 'Active' : 'Hidden'}
+                              </div>
+                            </td>
+                            <td>
+                              <code className="mono">{it.code}</code>
+                            </td>
+                            <td>
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  padding: '0.14rem 0.45rem',
+                                  borderRadius: 6,
+                                  fontSize: '0.68rem',
+                                  fontWeight: 800,
+                                  background: badgeBg,
+                                  color: badgeCol,
+                                }}
+                              >
+                                {badgeLabel}
+                              </span>
+                            </td>
+                            <td style={{ maxWidth: 380 }}>
+                              <div style={{ color: badgeCol, fontWeight: it.status === 'ok' ? 400 : 600 }}>{it.message}</div>
+                              {(it.addedDenoms || []).length > 0 && (
+                                <div style={{ fontSize: '0.7rem', color: '#065F46', marginTop: 2 }}>
+                                  + Added: {it.addedDenoms.slice(0, 6).map((d) => d.denom).join(', ')}
+                                  {it.addedDenoms.length > 6 ? ` (+${it.addedDenoms.length - 6} more)` : ''}
+                                </div>
+                              )}
+                              {(it.removedDenoms || []).length > 0 && (
+                                <div style={{ fontSize: '0.7rem', color: '#991B1B', marginTop: 2 }}>
+                                  - Removed: {it.removedDenoms.slice(0, 6).map((d) => d.denom || d.name).join(', ')}
+                                  {it.removedDenoms.length > 6 ? ` (+${it.removedDenoms.length - 6} more)` : ''}
+                                </div>
+                              )}
+                              {(it.denomDrifts || []).length > 0 && (
+                                <div style={{ fontSize: '0.7rem', color: '#92400E', marginTop: 2 }}>
+                                  ~ Key Fix: {it.denomDrifts.slice(0, 4).map((d) => `${d.oldDenom} → ${d.newDenom}`).join(', ')}
+                                </div>
+                              )}
+                              {it.status === 'game_missing' && (
+                                <div style={{ marginTop: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                                  <input
+                                    type="text"
+                                    className="subpage-input"
+                                    style={{ width: 170, padding: '0.24rem 0.45rem', fontSize: '0.72rem' }}
+                                    placeholder={it.suggestedCode || 'Enter new Topix code'}
+                                    value={codeOverrides[it.gameId] ?? (it.suggestedCode || '')}
+                                    onChange={(e) => setCodeOverrides((prev) => ({ ...prev, [it.gameId]: e.target.value }))}
+                                  />
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                {(it.status === 'changes_found' || it.status === 'game_missing') && (
+                                  <button
+                                    type="button"
+                                    className="action-btn-sm"
+                                    style={{ fontWeight: 700, color: 'var(--forest-green)' }}
+                                    disabled={scanningCatalog || fixingCatalog}
+                                    onClick={() => handleFixCatalog([it.gameId])}
+                                  >
+                                    {isFixingThis ? '⏳' : '🔧 Fix'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="action-btn-sm"
+                                  onClick={() => {
+                                    setScanModalOpen(false);
+                                    navigate(`/admin/products/${encodeURIComponent(it.gameId)}`);
+                                  }}
+                                >
+                                  ✏️ Edit
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
