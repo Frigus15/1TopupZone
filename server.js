@@ -618,20 +618,36 @@ function extractRetryAfterSeconds(res, fallback = 14) {
   return fallback;
 }
 
-async function callTopixWithRetry(fn, { retries = 1, retryDelayMs = 2500, respectRateLimitHeader = true } = {}) {
+const TOPIX_RATE_LIMIT_RETRY_MS = 20000;
+
+async function callTopixWithRetry(fn, {
+  retries = 1,
+  maxRateLimitRetries = 30,
+  retryDelayMs = 2500,
+  rateLimitDelayMs = TOPIX_RATE_LIMIT_RETRY_MS
+} = {}) {
   let res = await fn();
-  for (let attempt = 0; attempt < retries; attempt++) {
+  let rlAttempts = 0;
+  let errAttempts = 0;
+  while (true) {
     const code = res && Number(res.code);
     const httpStatus = res && Number(res._httpStatus);
     const msg = res && String(res.message || res.error || res.detail || '');
     const isRateLimited = code === 429 || httpStatus === 429 || /rate\s*limit|too\s*many|throttle/i.test(msg);
-    const retryable = !res || isRateLimited || code === 504 || code >= 500 || /timed out/i.test(msg);
-    if (!retryable) return res;
-    const waitMs = (isRateLimited && respectRateLimitHeader)
-      ? (extractRetryAfterSeconds(res, 14) + 1) * 1000
-      : retryDelayMs * (attempt + 1);
-    await new Promise(r => setTimeout(r, waitMs));
-    res = await fn();
+    if (isRateLimited && rlAttempts < maxRateLimitRetries) {
+      rlAttempts += 1;
+      await new Promise(r => setTimeout(r, rateLimitDelayMs));
+      res = await fn();
+      continue;
+    }
+    const retryableErr = !isRateLimited && (!res || code === 504 || code >= 500 || /timed out/i.test(msg));
+    if (retryableErr && errAttempts < retries) {
+      errAttempts += 1;
+      await new Promise(r => setTimeout(r, retryDelayMs * errAttempts));
+      res = await fn();
+      continue;
+    }
+    break;
   }
   return res;
 }
@@ -2868,17 +2884,45 @@ function findSuggestedTopixReplacement(localGame, topixUpstreamList = []) {
   return null;
 }
 
-async function fetchTopixPricelistWithCooldown(code, { onWait = null, maxRetries = 2 } = {}) {
-  let data = await topix.getPricelist(code, { monitorGroup: 'catalogScan', timeoutMs: 35000 });
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
+async function fetchTopixPricelistWithCooldown(code, {
+  monitorGroup = 'catalogScan',
+  onWait = null,
+  onRateLimit = null,
+  onRetry = null,
+  maxRateLimitRetries = 30,
+  maxTimeoutRetries = 2,
+  rateLimitDelayMs = TOPIX_RATE_LIMIT_RETRY_MS
+} = {}) {
+  let data = await topix.getPricelist(code, { monitorGroup, timeoutMs: 35000 });
+  let rlRetries = 0;
+  let timeoutRetries = 0;
+
+  while (true) {
     const rl = isTopixRateLimitResponse(data);
     const timedOut = Number(data?.code) === 504 || Number(data?._httpStatus) === 504;
-    if (!rl && !timedOut) break;
-    const waitMs = rl ? (extractRetryAfterSeconds(data, 15) + 2) * 1000 : 4000;
-    onWait?.(rl ? `Rate limit on ${code} — waiting ${Math.round(waitMs / 1000)}s...` : `Timeout on ${code} — retrying...`);
-    await sleepMs(waitMs);
-    data = await topix.getPricelist(code, { monitorGroup: 'catalogScan', timeoutMs: 35000 });
+
+    if (rl && rlRetries < maxRateLimitRetries) {
+      rlRetries += 1;
+      onRateLimit?.(rlRetries, maxRateLimitRetries);
+      onRetry?.();
+      onWait?.(`Rate limit hit on ${code} — retrying in 20s (attempt ${rlRetries}/${maxRateLimitRetries})...`);
+      await sleepMs(rateLimitDelayMs);
+      data = await topix.getPricelist(code, { monitorGroup, timeoutMs: 35000 });
+      continue;
+    }
+
+    if (timedOut && timeoutRetries < maxTimeoutRetries) {
+      timeoutRetries += 1;
+      onRetry?.();
+      onWait?.(`Timeout on ${code} — retrying in 4s (${timeoutRetries}/${maxTimeoutRetries})...`);
+      await sleepMs(4000);
+      data = await topix.getPricelist(code, { monitorGroup, timeoutMs: 35000 });
+      continue;
+    }
+
+    break;
   }
+
   return data;
 }
 
@@ -3872,28 +3916,24 @@ async function fetchTopixPricelistsForGames(games, { delayMs = 2000, maxRetries 
     try {
       let retried = false;
       const started = Date.now();
-      let data = await topix.getPricelist(code, { monitorGroup: 'priceSync', timeoutMs: 35000 });
-      for (let attempt = 0; attempt < maxRetries; attempt++) {
-        const rl = isTopixRateLimitResponse(data);
-        const timedOut = Number(data?.code) === 504 || Number(data?._httpStatus) === 504;
-        if (!rl && !timedOut) break;
-        if (rl) rateLimited = true;
-        retried = true;
-        const waitMs = rl ? (extractRetryAfterSeconds(data, 15) + 2) * 1000 : 4000;
-        onProgress?.({
-          phase: 'fetching',
-          totalGames,
-          completedGames: i,
-          percent: Math.round((i / totalGames) * 100),
-          currentGameCode: code,
-          currentGameName: displayName,
-          waitNote: rl
-            ? `Rate limit hit on ${displayName} — cooling down ${Math.round(waitMs / 1000)}s before retry...`
-            : `Timeout on ${displayName} — retrying in ${Math.round(waitMs / 1000)}s...`
-        });
-        await sleepMs(waitMs);
-        data = await topix.getPricelist(code, { monitorGroup: 'priceSync', timeoutMs: 35000 });
-      }
+      const data = await fetchTopixPricelistWithCooldown(code, {
+        monitorGroup: 'priceSync',
+        maxRateLimitRetries: 30,
+        maxTimeoutRetries: maxRetries,
+        onRateLimit: () => { rateLimited = true; },
+        onRetry: () => { retried = true; },
+        onWait: (note) => {
+          onProgress?.({
+            phase: 'fetching',
+            totalGames,
+            completedGames: i,
+            percent: Math.round((i / totalGames) * 100),
+            currentGameCode: code,
+            currentGameName: displayName,
+            waitNote: note
+          });
+        }
+      });
       const latencyMs = Date.now() - started;
       const httpStatus = (data && data._httpStatus) ?? null;
       const apiCode = (data && data.code !== undefined && data.code !== null) ? Number(data.code) : null;

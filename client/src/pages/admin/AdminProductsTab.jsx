@@ -418,7 +418,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
       const res = await adminRequest(
         '/api/admin/catalog/scan',
         { method: 'POST', body: { gameId: scanScope } },
-        { timeoutMs: 360000, onUnauthorized }
+        { timeoutMs: 0, onUnauthorized }
       );
       if (res?.success && res.scan) {
         setScanData(res.scan);
@@ -465,7 +465,7 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
             overrides: overridesPayload,
           },
         },
-        { timeoutMs: 180000, onUnauthorized }
+        { timeoutMs: 0, onUnauthorized }
       );
       if (res?.success) {
         if (res.scan) setScanData(res.scan);
@@ -503,9 +503,12 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     }
   }
 
-  async function importOneWithRetry(gameObj, { maxRetries = 4, onRetryWait = null } = {}) {
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      let waitSec = 6 * (attempt + 1);
+  async function importOneWithRetry(gameObj, { maxRetries = 4, maxRateLimitRetries = 30, onRetryWait = null } = {}) {
+    let rlAttempts = 0;
+    let errAttempts = 0;
+    while (true) {
+      let waitSec = 6 * (errAttempts + 1);
+      let isRateLimit = false;
       try {
         const res = await adminRequest(
           '/api/admin/topix/auto-import',
@@ -514,18 +517,30 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
         );
         if (res?.success) return res;
         const msg = String(res?.error || '');
-        const retryable = Boolean(res?.rateLimited || res?.retryable) || /rate\s*limit|too\s*many|timed out|cooldown/i.test(msg);
-        if (!retryable || attempt === maxRetries) return res || { success: false, error: 'Unknown import error' };
-        if (Number(res?.retryAfterSeconds) > 0) waitSec = Math.min(65, Math.max(3, Number(res.retryAfterSeconds) + 1));
+        isRateLimit = Boolean(res?.rateLimited) || /rate\s*limit|too\s*many|throttle|cooldown/i.test(msg);
+        if (isRateLimit) {
+          if (rlAttempts >= maxRateLimitRetries) return res || { success: false, error: 'Rate limit persisted after retries' };
+          rlAttempts += 1;
+          waitSec = 20;
+        } else {
+          const retryable = Boolean(res?.retryable) || /timed out/i.test(msg);
+          if (!retryable || errAttempts >= maxRetries) return res || { success: false, error: 'Unknown import error' };
+          errAttempts += 1;
+        }
       } catch (err) {
         if (err.message === 'Unauthorized') throw err;
-        if (attempt === maxRetries) return { success: false, error: err.message || 'Network error' };
+        if (errAttempts >= maxRetries) return { success: false, error: err.message || 'Network error' };
+        errAttempts += 1;
       }
-      onRetryWait?.(waitSec, attempt + 1);
-      await new Promise((r) => setTimeout(r, waitSec * 1000));
+
+      const attemptNum = isRateLimit ? rlAttempts : errAttempts;
+      for (let rem = waitSec; rem > 0; rem--) {
+        if (bulkCancelRef.current) return { success: false, cancelled: true };
+        onRetryWait?.(rem, attemptNum, isRateLimit);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
       if (bulkCancelRef.current) return { success: false, cancelled: true };
     }
-    return { success: false, error: 'Failed after retries' };
   }
 
   async function handleSingleAutoImport(g) {
@@ -534,8 +549,9 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
     try {
       const res = await importOneWithRetry(g, {
         maxRetries: 2,
+        maxRateLimitRetries: 30,
         onRetryWait: (w) => {
-          setCardStatuses((prev) => ({ ...prev, [g.code]: `⏳ Cooldown ${w}s` }));
+          setCardStatuses((prev) => ({ ...prev, [g.code]: `⏳ Rate limit ${w}s` }));
         },
       });
       if (res.success) {
@@ -649,11 +665,14 @@ export default function AdminProductsTab({ onUnauthorized, onOpenPriceSync }) {
 
         const res = await importOneWithRetry(item, {
           maxRetries: 4,
-          onRetryWait: (w, att) => {
-            setCardStatuses((prev) => ({ ...prev, [item.code]: `⏳ Cooldown ${w}s` }));
+          maxRateLimitRetries: 30,
+          onRetryWait: (w, att, isRl) => {
+            setCardStatuses((prev) => ({ ...prev, [item.code]: `⏳ Retry ${w}s` }));
             setBulkProgress((p) => ({
               ...p,
-              status: `(${i + 1}/${queue.length}) Rate-limited on ${item.name} — cooling down ${w}s (retry ${att}/4)...`,
+              status: isRl
+                ? `(${i + 1}/${queue.length}) Rate limit on ${item.name} — retrying in ${w}s (attempt ${att})...`
+                : `(${i + 1}/${queue.length}) Error on ${item.name} — retrying in ${w}s (attempt ${att})...`,
             }));
           },
         });

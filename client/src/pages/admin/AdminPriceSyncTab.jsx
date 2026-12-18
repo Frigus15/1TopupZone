@@ -66,7 +66,7 @@ export default function AdminPriceSyncTab({
         const res = await adminRequest(
           `/api/admin/price-sync/preview?profitPercent=${m}&resellerProfitPercent=${Number.isFinite(rm) && rm >= 0 ? rm : m}&smileCoinRate=${encodeURIComponent(sr || '')}&gameId=${encodeURIComponent(sc)}&live=${live ? '1' : '0'}`,
           {},
-          { timeoutMs: live ? 300000 : 25000, onUnauthorized }
+          { timeoutMs: live ? 0 : 25000, onUnauthorized }
         );
         if (res.success && res.preview) {
           if (res.priceSyncMonitor) setPriceSyncMonitor(res.priceSyncMonitor);
@@ -261,7 +261,7 @@ export default function AdminPriceSyncTab({
       const res = await adminRequest(
         '/api/admin/price-sync/auto-config',
         { method: 'POST', body: payload },
-        { timeoutMs: runNow ? 300000 : 25000, onUnauthorized }
+        { timeoutMs: runNow ? 0 : 25000, onUnauthorized }
       );
       if (res.success) {
         if (res.priceSyncMonitor) setPriceSyncMonitor(res.priceSyncMonitor);
@@ -413,7 +413,7 @@ export default function AdminPriceSyncTab({
             live: true,
           },
         },
-        { timeoutMs: 300000, onUnauthorized }
+        { timeoutMs: 0, onUnauthorized }
       );
       if (res.success) {
         if (res.priceSyncMonitor) setPriceSyncMonitor(res.priceSyncMonitor);
